@@ -82,7 +82,7 @@ function bareService(): PersistedSessionDataService {
 function persistedData(
   kind: 'writable' | 'read-only', ctx: Context, raw: string, events: SessionEvent[] = turn(0), stored = events.length,
 ): ReadonlyPersistedSessionData {
-  const service = ctx.get('sessionData') ?? new PersistedSessionDataService(ctx)
+  const service = (ctx.get('sessionData') ?? new PersistedSessionDataService(ctx)) as PersistedSessionDataService
   const log = checkSessionLog(id(raw), undefined, events, undefined, 'snapshot')
   return kind === 'writable'
     ? new PersistedSessionData(log, service)

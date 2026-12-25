@@ -42,6 +42,17 @@ export type SubagentCatalogEntry =
     | { readonly mode: 'unknown'; readonly label?: string }
   )
 
+/**
+ * How a parent's catalog is presented: which children are archived, and which are shown under a name other than the
+ * stored one. The stored catalog keeps every child under a unique name, so a log reads the same without this value.
+ */
+export interface SubagentCatalogPresentation {
+  /** Children left out of listings and name lookups. */
+  readonly archived: readonly SessionId[]
+  /** Shown names by child Session id, for children whose stored name differs. */
+  readonly names: Readonly<Record<string, string>>
+}
+
 /** Durable active-turn timing for one descriptor-backed child session. */
 export interface SubagentTimingProjection {
   /** Milliseconds accumulated across completed turns after the child's own descriptor. */
@@ -98,6 +109,8 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
     /** Direct children in parent catalog event order, excluding fork-inherited facts. */
     subagentCatalog: SubagentCatalogEntry[]
+    /** Presentation of {@link subagentCatalog}; only an optional plugin that archives subagents registers it. */
+    subagentCatalogPresentation: SubagentCatalogPresentation
     /** Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session. */
     subagentTiming: SubagentTimingProjection
     /**

@@ -1,17 +1,17 @@
 /**
  * Web check of the optional sparse Session bundle: the plugin manager switches
- * it on and off in a running Host while an Agent is resident, the Agent keeps
- * running, its Session releases the history outside its context, the stored log
- * stays byte-identical, and the browser still pages back to the first message.
+ * it on and off in a running Host while an Agent is resident and a page shows
+ * its Session. While it is on, the page offers no message from before the
+ * context; after it is off, the page reaches the first message again. The
+ * Agent keeps running and the stored log stays byte-identical throughout.
  */
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium, type Browser } from 'playwright'
+import { chromium, type Browser, type Locator } from 'playwright'
 import { expect, it, onTestFailed, vi } from 'vitest'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { isOffloaded } from '../../../packages/experimental/sparse-session/src/cold-payloads.ts'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { launchWebScaffold, seedSession, watchConsole } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot } from './support.ts'
 
@@ -55,9 +55,7 @@ async function storedLog(root: string, id: SessionId): Promise<Record<string, st
   ] as const)))
 }
 
-const offloaded = (events: readonly SessionEvent[]): number => events.filter(isOffloaded).length
-
-it('switches on and off in a running Host without disturbing an Agent, its stored log, or its visible history', async () => {
+it('hides older messages from an open page while it is on and shows them again once it is off', async () => {
   const scaffold = await launchWebScaffold({ profile: { packages: [{ dir: BUNDLE_DIR, enabled: false }] } })
   let browser: Browser | undefined
   try {
@@ -70,13 +68,6 @@ it('switches on and off in a running Host without disturbing an Agent, its store
     const original = structuredClone(await agent.session.readEvents())
     const stored = await storedLog(scaffold.persistenceRoot, sessionId)
     expect(Object.keys(stored)).toHaveLength(1)
-    expect(offloaded(await agent.session.readEvents())).toBe(0)
-
-    expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, true)).toMatchObject({ application: 'applied', enabled: true })
-    expect(ctx.agents.get(sessionId)).toBe(agent)
-    await vi.waitFor(async () => { expect(offloaded(await agent.session.readEvents())).toBeGreaterThan(50) }, { timeout: 20_000 })
-    const surface = new Set(agent.session.surface.nodes)
-    expect((await agent.session.readEvents()).filter(event => surface.has(event.seq)).some(isOffloaded)).toBe(false)
 
     browser = await chromium.launch()
     const page = await newEnglishPage(browser)
@@ -85,20 +76,38 @@ it('switches on and off in a running Host without disturbing an Agent, its store
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.locator('[role="treeitem"]').first().click()
     await page.locator('[role="treeitem"]').nth(1).click()
-    await page.getByText(prompt(TURNS).slice(0, 24)).first().waitFor({ timeout: 20_000 })
-    // Older pages load as the reader approaches the start of the loaded history.
-    await page.getByText(prompt(TURNS).slice(0, 24)).first().hover()
-    const first = page.getByText(prompt(1).slice(0, 24)).first()
-    await expect.poll(async () => {
-      await page.mouse.wheel(0, -20_000)
-      return await first.count()
-    }, { timeout: 60_000, interval: 250 }).toBeGreaterThan(0)
-    expect(tripwire.pageErrors).toEqual([])
+    const message = (turn: number) => page.getByText(prompt(turn).slice(0, 24)).first()
+    /** Scroll up until a message shows; older pages load as the reader approaches the start of the loaded history. */
+    const scrollUpTo = async (target: Locator): Promise<void> => {
+      await message(TURNS).waitFor({ timeout: 20_000 })
+      await message(TURNS).hover()
+      await expect.poll(async () => {
+        await page.mouse.wheel(0, -20_000)
+        return await target.count()
+      }, { timeout: 60_000, interval: 250 }).toBeGreaterThan(0)
+    }
+    await scrollUpTo(message(1))
+
+    expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, true)).toMatchObject({ application: 'applied', enabled: true })
+    await vi.waitFor(() => { expect(agent.session.readonlyView().reduction).toBeDefined() }, { timeout: 20_000 })
+    expect(JSON.stringify(await agent.session.readEvents())).not.toContain(prompt(1))
+    // The open page drops the messages it already showed.
+    await expect.poll(() => message(1).count(), { timeout: 20_000 }).toBe(0)
+    const unavailable = page.getByRole('button', { name: 'Older messages are unavailable' })
+    await scrollUpTo(unavailable)
+    expect(await unavailable.isDisabled()).toBe(true)
+    expect(await message(TURNS / 2 + 1).count()).toBe(1)
+    expect(await message(TURNS / 2 - 1).count()).toBe(0)
+    expect((await ctx.sessionQuery.searchEvents({ query: prompt(3).slice(0, 23), sessionId })).items).toEqual([])
 
     expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, false)).toMatchObject({ application: 'applied', enabled: false })
-    expect(ctx.agents.get(sessionId)).toBe(agent)
+    await vi.waitFor(() => { expect(agent.session.readonlyView().reduction).toBeUndefined() }, { timeout: 20_000 })
+    await expect.poll(() => unavailable.count(), { timeout: 20_000 }).toBe(0)
+    await scrollUpTo(message(1))
     expect(await agent.session.readEvents()).toEqual(original)
+    expect(ctx.agents.get(sessionId)).toBe(agent)
     expect(await storedLog(scaffold.persistenceRoot, sessionId)).toEqual(stored)
+    expect(tripwire.pageErrors).toEqual([])
   } finally {
     try {
       await browser?.close()

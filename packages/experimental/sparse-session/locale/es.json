@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Sesión dispersa",
-    "description": "Reduce la memoria que usan las sesiones largas. Solo permanecen en memoria los mensajes que un agente aún tiene en su contexto; cuando se compacta una sesión o un subagente, los eventos anteriores pasan a un archivo temporal en el disco y se vuelven a leer cuando hacen falta. Las sesiones guardadas no cambian. Abrir una sesión muy grande tarda un poco más.",
+    "description": "Reduce la memoria que usan las sesiones largas y las abre más rápido. Solo está disponible el historial que un agente aún tiene en su contexto: tras una compactación, los mensajes anteriores dejan de aparecer en la conversación, la búsqueda y la exportación. Las sesiones guardadas siguen completas; desactiva el complemento para volver a verlo todo.",
     "detail": "docs/DETAIL.md"
   }
 }

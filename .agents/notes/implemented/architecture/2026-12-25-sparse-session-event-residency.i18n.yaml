@@ -2,24 +2,24 @@
 # section, a hash of its English and Chinese blocks outside code blocks and generated regions.
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.md
-/agent-note-offload-session-events-by-substituting-equal-events:
-  en: 0eb93c88801c70e5
-  zh: 0a3092060bf4dd72
-/agent-note-offload-session-events-by-substituting-equal-events/problem:
-  en: c09f47313e4e66cc
-  zh: feca4ca6242f008b
-/agent-note-offload-session-events-by-substituting-equal-events/decision:
-  en: 37208dc8f92daa04
-  zh: 211c4c2c42665040
-/agent-note-offload-session-events-by-substituting-equal-events/alternatives-considered:
-  en: 445c2b92bd809ed4
-  zh: 1a8e0d2652f92ff6
-/agent-note-offload-session-events-by-substituting-equal-events/consequences:
-  en: 759330498dbc0769
-  zh: 7b17aa493dad0509
-/agent-note-offload-session-events-by-substituting-equal-events/testing:
-  en: 501b8de927e6ff98
-  zh: 9fb52dca7ff2ba28
-/agent-note-offload-session-events-by-substituting-equal-events/related:
-  en: 28187956b87868a8
-  zh: 391639ed26984ef8
+/agent-note-leave-older-session-history-out-by-emptying-its-events:
+  en: d96399861549f392
+  zh: eae063c57fe96aff
+/agent-note-leave-older-session-history-out-by-emptying-its-events/problem:
+  en: f324730cb4db90d9
+  zh: 63e643fd79b7671a
+/agent-note-leave-older-session-history-out-by-emptying-its-events/decision:
+  en: 079a356531387d5f
+  zh: 6e107b9bdce76ade
+/agent-note-leave-older-session-history-out-by-emptying-its-events/alternatives-considered:
+  en: 7626a26c22dd478a
+  zh: 7bfcb590ccd8aca5
+/agent-note-leave-older-session-history-out-by-emptying-its-events/consequences:
+  en: c1fd69ed1fd4644c
+  zh: be196d4dc8e84128
+/agent-note-leave-older-session-history-out-by-emptying-its-events/testing:
+  en: 2ec041ab78ceda05
+  zh: 19edcf1aa381a74f
+/agent-note-leave-older-session-history-out-by-emptying-its-events/related:
+  en: 57930454075790bf
+  zh: 704a2f1b4a02052b

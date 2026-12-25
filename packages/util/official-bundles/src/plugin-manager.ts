@@ -67,6 +67,7 @@ export const MORE_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
   '@deepseek-ai/dsh-session-auto-resume',
   '@deepseek-ai/dsh-sparse-session',
+  '@deepseek-ai/dsh-subagent-archive',
   '@deepseek-ai/dsh-subagent-codex',
   '@deepseek-ai/dsh-subagent-claude-code',
 ]
@@ -89,6 +90,7 @@ export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-experimental-liveshare',
   '@deepseek-ai/dsh-session-auto-resume',
   '@deepseek-ai/dsh-sparse-session',
+  '@deepseek-ai/dsh-subagent-archive',
   '@deepseek-ai/dsh-client-ui-connectors',
   '@deepseek-ai/dsh-client-ui-exec-host',
   '@deepseek-ai/dsh-office-frame-forwarding-bundle',

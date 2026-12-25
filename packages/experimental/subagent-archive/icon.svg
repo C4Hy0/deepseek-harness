@@ -1,0 +1,11 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M9 9.5H27V14H9Z" stroke="url(#subagent-archive-mark)" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M10.6 14V26.5H25.4V14" stroke="url(#subagent-archive-mark)" stroke-width="2.4" stroke-linejoin="round" />
+  <path d="M15 18.6H21" stroke="url(#subagent-archive-mark)" stroke-width="2.4" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="subagent-archive-mark" x1="18" y1="9" x2="18" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+</svg>

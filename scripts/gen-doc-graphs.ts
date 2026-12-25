@@ -155,6 +155,13 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Resumes the Sessions the previous Host process interrupted and serves the recovery card view and decisions.',
   },
   {
+    key: 'subagentArchive',
+    pkg: 'subagent-archive',
+    title: 'Subagent archive',
+    mode: 'service',
+    note: 'Takes inactive subagents out of the listings of their parent Session, frees their names, and restores them.',
+  },
+  {
     key: 'headlessStartup',
     pkg: 'headless',
     title: 'Headless invocation options',

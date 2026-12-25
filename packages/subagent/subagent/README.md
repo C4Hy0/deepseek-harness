@@ -71,6 +71,12 @@ Every cataloged child has a name that is unique among its creator's children. Pa
 
 The root is always `lead`. A descendant's full name is the slash-separated path of names from the root without a `lead/` prefix, such as `reviewer` or `reviewer/checker`; sibling-unique segments make full names unique in the tree. `SubagentActivation.name` and the `path` field of `listDescendants()` rows carry the full name. A child whose catalog entry has no name, and every descendant below it, uses its Session id as its name. `namesOf(agent)` reports a live member's name and its creator's name. `resolveName(caller, name, signal)` returns the Session id for `lead` or a full name, reading only the catalogs along the path. Any other text that names no member is returned unchanged as a Session id, because a single token can be one; a slash-separated address never is, so an unmatched path fails with `AGENT_NAME_NOT_FOUND`. Resolution grants no authority: messaging, interruption, and task assignment authorize the resolved Session id.
 
+<a id="archived-subagents"></a>
+
+### Archived subagents
+
+This package stores no archive, but presents one that an optional plugin records, such as [`dsh-subagent-archive`](../../experimental/subagent-archive/README.md). The plugin registers the `subagentCatalogPresentation` projection on parent Sessions. Listings, path lookups, and new paths then leave out its `archived` children and use its `names` instead of the stored ones, and an archived child cannot be resumed (`NOT_RESUMABLE`). `recordNamesWith(recorder)` lets a new child be shown under a name only archived siblings hold: the catalog receives a numbered name, because a log that repeats a name cannot be opened, and the recorder stores the shown name. `restoredName(parent, childId)` chooses the name of a child that returns, and `whileInactive(childId, operation)` runs an operation while a child without live work cannot start; it rejects with `SUBAGENT_ACTIVE` otherwise. Without such a plugin, names and listings follow the stored catalog alone.
+
 ### Child presets
 
 In-process spawn accepts an independent `agentPreset`; fork and external backends reject this option. Without a selection, a local child joins the parent's current preset revision. An explicit id mounts the currently available revision, even when that id matches the parent's. Configure model choices through [`dsh-tool-subagent`](../tool-subagent/README.md#selecting-a-child-preset) and persona and tools in the [preset composition](../../preset/agent-preset-registry/README.md).

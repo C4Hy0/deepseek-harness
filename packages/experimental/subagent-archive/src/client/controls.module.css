@@ -1,0 +1,11 @@
+/* Matches the row-end controls of the panel's activity sections. */
+.restore {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}

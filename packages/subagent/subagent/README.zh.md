@@ -71,6 +71,12 @@ kind: "package-reference"
 
 根的名称始终为 `lead`。后代的完整名称是从根开始、以斜杠分隔的名称路径，不带 `lead/` 前缀，例如 `reviewer` 或 `reviewer/checker`；同级唯一的各段使完整名称在整棵树中唯一。`SubagentActivation.name` 和 `listDescendants()` 行的 `path` 字段携带完整名称。目录条目没有名称的子级及其下所有后代使用 Session id 作为名称。`namesOf(agent)` 报告在线成员及其创建者的名称。`resolveName(caller, name, signal)` 为 `lead` 或完整名称返回 Session id，只读取路径上的目录。树中不存在的其他文本原样作为 Session id 返回，因为单个词元可能就是 Session id；斜杠路径不可能是 Session id，因此指向无成员的路径以 `AGENT_NAME_NOT_FOUND` 失败。解析不授予权限：消息、中断和任务分配会对解析出的 Session id 进行授权。
 
+<a id="archived-subagents"></a>
+
+### 已归档的子智能体
+
+此包不存储归档，但会呈现可选插件（例如 [`dsh-subagent-archive`](../../experimental/subagent-archive/README.zh.md)）记录的归档。该插件在父级 Session 上注册 `subagentCatalogPresentation` 投影。此后，列表、路径查找和新路径会略去其中的 `archived` 子级，并使用其中的 `names` 而不是存储的名称，且已归档的子级无法恢复运行（`NOT_RESUMABLE`）。`recordNamesWith(recorder)` 允许新的子级以只有已归档同级持有的名称显示：目录会得到一个带编号的名称，因为重复名称的日志无法打开，而记录器存储所显示的名称。`restoredName(parent, childId)` 为返回列表的子级选择名称，`whileInactive(childId, operation)` 在没有活动工作的子级无法启动期间运行一个操作；否则以 `SUBAGENT_ACTIVE` 拒绝。没有此类插件时，名称和列表只遵循已存储目录。
+
 ### 子级 preset
 
 进程内 spawn 接受独立的 `agentPreset`；fork 与外部后端拒绝此选项。省略选择时，本地子级加入父方当前的 preset 代际。显式 id 挂载当前可用代际，即使该 id 与父方相同。通过 [`dsh-tool-subagent`](../tool-subagent/README.zh.md#selecting-a-child-preset) 配置模型可选项，并在 [preset 组装](../../preset/agent-preset-registry/README.zh.md)中配置 persona 与工具。

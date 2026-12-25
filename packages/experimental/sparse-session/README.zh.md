@@ -126,6 +126,6 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时要
 <details>
 <summary>供维护者使用的工作上下文——点击展开</summary>
 
-`tests/cold-payloads.spec.ts` 覆盖事件相等性、已解除链接的文件、读缓存和读取失败；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop 和 fork 的 subagent 上比较启用与不启用插件的运行，包括逐字节相同的已存储日志；`tests/composition.spec.ts` 通过 profile patch 路径和 Loader 组合随附的 `cordis.patch.yml`。要针对所有历史消费方检查一项改动，可临时在 `SessionStore` 构造函数中以全部为 `0` 的限制挂载插件，并运行 core、session、compaction 和 subagent 测试套件：只有固定对象标识、惰性折叠或待触发计时器的测试可以失败。
+`tests/cold-payloads.spec.ts` 覆盖事件相等性、已解除链接的文件、读缓存和读取失败；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop 和 fork 的 subagent 上比较启用与不启用插件的运行，包括逐字节相同的已存储日志；`tests/composition.spec.ts` 通过 profile patch 路径和 Loader 组合随附的 `cordis.patch.yml`；`apps/web/tests/sparse-session.e2e.ts` 在有 Agent 驻留的情况下，通过运行中 Web Host 的插件管理器启用和停用该 bundle。要针对所有历史消费方检查一项改动，可临时在 `SessionStore` 构造函数中以全部为 `0` 的限制挂载插件，并运行 core、session、compaction 和 subagent 测试套件：只有固定对象标识、惰性折叠或待触发计时器的测试可以失败。
 
 </details>

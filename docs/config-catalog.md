@@ -5059,6 +5059,37 @@ export type PythonEnvironment = 'workspace-dependencies' | 'user'
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-skill-office -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-sparse-session -->
+<a id="deepseek-aidsh-sparse-session"></a>
+
+## `@deepseek-ai/dsh-sparse-session`
+
+- `inject`: `sessionData` · `sessions`
+- `source`: [`packages/experimental/sparse-session/src/index.ts`](../packages/experimental/sparse-session/src/index.ts)
+
+```ts config-catalog
+/** Where payloads go, how much stays in memory, and when live Sessions are examined. */
+export interface Config extends OffloadLimits {
+  /** Milliseconds between the cause of a pass over a live Session and the pass. */
+  readonly delayMs: number
+}
+
+/** Where payloads go and how much stays in memory. */
+export interface OffloadLimits {
+  /** Directory for the private payload files; keep it off a memory-backed file system. */
+  readonly directory: string
+  /** Latest events of every Session that stay in memory whether or not the context uses them. */
+  readonly recentEvents: number
+  /** Serialized payloads shorter than this stay in memory. */
+  readonly minPayloadBytes: number
+  /** Most serialized bytes of read-back payloads kept in memory per Session. */
+  readonly readCacheBytes: number
+  /** Serialized bytes written before the events they belong to are released. */
+  readonly writeBatchBytes: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-sparse-session -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-speech-to-text-deepseek -->
 <a id="deepseek-aidsh-speech-to-text-deepseek"></a>
 

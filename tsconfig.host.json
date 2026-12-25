@@ -248,6 +248,7 @@
     { "path": "./packages/session-search/session-search-sqlite" },
     { "path": "./packages/account/deepseek-chat-import/tsconfig.host.json" },
     { "path": "./packages/experimental/session-auto-resume/tsconfig.host.json" },
+    { "path": "./packages/experimental/sparse-session" },
     { "path": "./packages/session-query/session-log-export/tsconfig.host.json" },
     { "path": "./packages/settings/settings" },
     { "path": "./packages/credentials/credentials" },

@@ -1,0 +1,55 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/sparse-session/README.md
+/:
+  en: 4c629e87d1b1d245
+  zh: 96907bd37bbea7ad
+/deepseek-ai-dsh-sparse-session:
+  en: cb29610de1f66406
+  zh: b101a063366ff91a
+/deepseek-ai-dsh-sparse-session/summary:
+  en: 034aae224f27115f
+  zh: 1790dd3af3309771
+/deepseek-ai-dsh-sparse-session/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: bb83d3d282b286d8
+/deepseek-ai-dsh-sparse-session/use-this-package:
+  en: 8fcd8049172cd458
+  zh: 32b8e7633d2c1601
+/deepseek-ai-dsh-sparse-session/use-this-package/configuration:
+  en: 44837df85ceb5813
+  zh: f8c487c5692979da
+/deepseek-ai-dsh-sparse-session/use-this-package/what-stays-in-memory:
+  en: b313b47fc9e6302d
+  zh: 08d835fabe1455fe
+/deepseek-ai-dsh-sparse-session/use-this-package/failures:
+  en: 46f05368622eab5d
+  zh: 0987f7cf77eb34b9
+/deepseek-ai-dsh-sparse-session/understand-the-implementation:
+  en: 42b15ac6321706aa
+  zh: 4ed0861911abaf5d
+/deepseek-ai-dsh-sparse-session/understand-the-implementation/modules:
+  en: db95b47882330c8b
+  zh: 29678c8f27493e22
+/deepseek-ai-dsh-sparse-session/understand-the-implementation/offloaded-events:
+  en: 20b0896f9a0d22e6
+  zh: f0431c0f2fd6a9fa
+/deepseek-ai-dsh-sparse-session/understand-the-implementation/the-payload-file:
+  en: 35bc2f72b88dd7c0
+  zh: 2b37d8b7f40ff7cd
+/deepseek-ai-dsh-sparse-session/understand-the-implementation/backend-copies:
+  en: 42c2fc1b546ac000
+  zh: 0dfaeaf0661eeea0
+/deepseek-ai-dsh-sparse-session/model-experience:
+  en: 9646512ce43e2746
+  zh: a17e9979bc65e463
+/deepseek-ai-dsh-sparse-session/model-experience/kv-cache-effect:
+  en: 6f6d254cce256938
+  zh: 7d2b427405119d07
+/deepseek-ai-dsh-sparse-session/known-limitations-and-deferred-work:
+  en: df4b76e9264d9ba2
+  zh: 919a228412c983af
+/deepseek-ai-dsh-sparse-session/known-limitations-and-deferred-work/dev-note:
+  en: 6fddc3593b023a44
+  zh: 94921f8eba4eaca6

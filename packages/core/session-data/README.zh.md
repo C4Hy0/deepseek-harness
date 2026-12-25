@@ -45,6 +45,14 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 `ReadonlySessionData` 暴露 `header`、`inheritedEventCount`、`seq`、`isEmpty`、可选的 `persistedEventCount`、`readEvents(from?, to?)`、`eventAt(seq)`、`snapshotEvents(from?, to?)`、`getState(key)`、`getStates(keys?)` 与 `fork(childId, options)`。`eventAt` 与 `snapshotEvents` 是同步过渡读法，新代码使用 `readEvents`。`SessionData` 增加 `append(events)`、`flush()`、`close()` 与 `readonlyView()`，并持有写句柄直到 `close()`；只读实例以 `HarnessError` 错误码 `SESSION_DATA_READONLY` 拒绝 `append`。可写实例从 `readonlyView()` 返回一个缓存的转发只读视图，只读实例返回自身，数据关闭后视图仍可读取；经模块增强的 `Session.readonlyView()` 返回同一个视图。
 
+<a id="replace-held-events"></a>
+
+### 替换持有的事件
+
+`ReadonlySessionData.substituteEvents?(events)` 用等值事件替换数据在给定 seq 处持有的事件对象，使插件能够决定其 payload 存放在哪里；[`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 用它从磁盘读取旧 payload。调用方保证每个替换事件都已深度冻结，并且信封字段与 payload 均相等。数据只检查类型和时间；只要有一个不同，或该 seq 处没有持有事件，就会在替换任何事件之前以 `SESSION_EVENT_MISMATCH` 拒绝整个调用。之后的读取返回替换事件，先前返回的数组保留原事件，并且不写入存储。`Session` 在构造期间把自己的已接受事件数组传给 `SessionData.shareLog?(log)`，因此替换也会作用于其 surface 读取的日志。这两个成员都是可选的：不以对象形式持有事件的数据会省略它们。
+
+`session-data/opened` 事件在校验和状态恢复之后、`open` 返回之前通告为读取而打开的数据。打开操作会等待每个监听器；监听器失败只会记录日志，不会使打开失败。
+
 <a id="register-and-read-state"></a>
 
 ### 注册并读取状态
@@ -82,6 +90,7 @@ const entry = session.readonlyView().getState('turnCount')
 |---|---|
 | `SESSION_DATA_CORRUPT` | 读取打开时发现已存储日志未通过 Session 校验；`cause` 携带校验错误 |
 | `SESSION_DATA_READONLY` | 对只读数据调用 `append` |
+| `SESSION_EVENT_MISMATCH` | `substituteEvents` 收到的事件与其 seq 处所持事件的类型或时间不同，或数据在该 seq 处没有事件 |
 | `SESSION_DATA_SERVICE_UNAVAILABLE` | 在已随插件过期的 `sessionData` 服务实例上调用 `create` 或 `open`，或核心数组数据拒绝它未实现的 `fork` |
 
 已存储 Session 不存在或没有挂载持久化后端时，provider 原样传出 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError`。在数据中不存在的事件处 fork 会从 `dsh-session` 抛出错误码为 `INVALID_BOUNDARY` 的 `SessionForkError`。

@@ -739,6 +739,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return snapshots
   }
 
+  override releaseDecodedLog(id: SessionId): void {
+    this.coldLogMemo.delete(id)
+  }
+
   /**
    * Report the optional operations this backend supports.
    * @returns `delete: true`.

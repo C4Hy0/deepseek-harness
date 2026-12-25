@@ -4638,6 +4638,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'one snapshot per stored session.',
       },
       {
+        signature: 'releaseDecodedLog(_id: SessionId): void',
+        description: 'Drop the decoded copy of one stored log that the backend may keep in memory to speed up a repeated read. Stored files, open handles, and revisions are unaffected; the next read decodes the log again. The base implementation, for a backend that keeps no such copy, does nothing.',
+        parameters: [{ name: '_id', description: 'the stored session whose decoded copy is dropped.' }],
+      },
+      {
         signature: 'abstract capabilities(): SessionPersistenceCapabilities',
         description: 'Report the optional operations this backend supports.',
         parameters: [],
@@ -7430,6 +7435,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Restore a reminder\'s Session through its embedding\'s owning controller.',
     description: 'Restore a reminder\'s Session through its embedding\'s owning controller. Call next() to use the Web Session controller.',
     parameters: [{ name: 'sessionId', description: 'Original Session receiving the reminder.' }],
+  },
+  {
+    name: 'session-data/opened',
+    mode: 'parallel',
+    signature: '\'session-data/opened\'(data: ReadonlySessionData): Promise<void> | void',
+    summary: 'Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it.',
+    description: 'Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it. The open awaits every listener; a listener failure is logged and does not fail the open. Write opens do not emit it.',
+    parameters: [{ name: 'data', description: 'the opened read-only data, which no reader holds yet.' }],
   },
   {
     name: 'session-telemetry/record',
@@ -11765,7 +11778,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadonlySessionData',
-    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
+    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    substituteEvents?(events: readonly SessionEvent[]): void;\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
   },
   {
     name: 'ReadResultView',
@@ -12373,7 +12386,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionData',
-    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}',
+    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    shareLog?(log: SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}',
   },
   {
     name: 'SessionDataCreateOptions',

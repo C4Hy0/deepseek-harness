@@ -7,7 +7,7 @@ import { HarnessError } from '@deepseek-ai/dsh-error'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { needsInheritedSeedMarker, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE } from './data.ts'
+import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_MISMATCH } from './data.ts'
 import type {
   ReadonlySessionData, SessionData, SessionDataService, SessionForkOptions, SessionStateEntry, SessionStateKeySelection,
   SessionStateSnapshot,
@@ -32,6 +32,8 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
   /** Cached immutable full snapshot, reused until the next append. */
   protected eventsSnapshot: readonly SessionEvent[] | undefined
   private view: ReadonlySessionData | undefined
+  /** Accepted-event array of the Session constructed over this data; see {@link SessionData.shareLog}. */
+  private sessionLog: SessionEvent[] | undefined
 
   /**
    * @param log - log from `checkSessionLog`; the data takes ownership of `log.events`.
@@ -94,6 +96,31 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
   ): Promise<readonly SessionEvent[]> {
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     return Promise.resolve(this.snapshotEvents(fromSeq, toSeqExclusive))
+  }
+
+  substituteEvents(events: readonly SessionEvent[]): void {
+    for (const event of events) {
+      const held = this.events[event.seq]
+      if (held?.type !== event.type || held.time !== event.time) {
+        throw new HarnessError(
+          `session "${this.header.id}" holds no event equal to the substitute for seq ${String(event.seq)}`,
+          SESSION_EVENT_MISMATCH,
+        )
+      }
+    }
+    for (const event of events) {
+      this.events[event.seq] = event
+      if (this.sessionLog !== undefined) this.sessionLog[event.seq] = event
+    }
+    this.eventsSnapshot = undefined
+  }
+
+  /**
+   * Receive the Session's accepted-event array; see {@link SessionData.shareLog}.
+   * @param log - the Session's array, indexed by seq.
+   */
+  shareLog(log: SessionEvent[]): void {
+    this.sessionLog = log
   }
 
   /**
@@ -193,6 +220,10 @@ class ReadonlySessionDataView implements ReadonlySessionData {
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[] {
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     return this.source.snapshotEvents(fromSeq, toSeqExclusive)
+  }
+
+  substituteEvents(events: readonly SessionEvent[]): void {
+    this.source.substituteEvents(events)
   }
 
   getState(key: string): SessionStateEntry<unknown> | undefined {

@@ -436,6 +436,27 @@ export function runPersistenceContract(name: string, make: () => Promise<Contrac
       }
     })
 
+    it('releasing a decoded log changes no read, revision, or open writer', async () => {
+      const { persistence, dispose } = await make()
+      try {
+        const m = meta('release-decoded', '/work')
+        const writer = await persistence.create(m)
+        await writer.append(oneTurnLog())
+        const reader = await persistence.open(m.id, 'read')
+        const before = await reader.read()
+        const revision = (await persistence.stat(m.id))?.revision
+        persistence.releaseDecodedLog(m.id)
+        expect((await reader.read()).events).toEqual(before.events)
+        expect((await persistence.stat(m.id))?.revision).toBe(revision)
+        await writer.append([{ type: 'turn/start', seq: SessionSeq(6), time: 9, data: { turn: 2 } }])
+        expect((await writer.read(6)).events.map(event => event.type)).toEqual(['turn/start'])
+        await reader.close()
+        await writer.close()
+      } finally {
+        await dispose()
+      }
+    })
+
     it('a fresh instance continues the stored log at the committed next-seq', async () => {
       const backend = await make()
       try {

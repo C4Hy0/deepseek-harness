@@ -18,17 +18,20 @@
   en: 9367b5e53940c976
   zh: 2dd123e7b37dcc2e
 /deepseek-ai-dsh-sparse-session/use-this-package/configuration:
-  en: 4f63768857a052ae
-  zh: 31561ff10a060e61
+  en: 75a90ef3be32a18b
+  zh: f2bc73822399c6ce
 /deepseek-ai-dsh-sparse-session/use-this-package/what-is-available:
-  en: aaaa49aaa4587bc2
-  zh: e8edad0128dc0b8c
+  en: 25450bede883b855
+  zh: 2994a7765ee0dd01
+/deepseek-ai-dsh-sparse-session/use-this-package/memory-limit-for-opening:
+  en: ac854b7978acfe8d
+  zh: cd71185f5c34d8eb
 /deepseek-ai-dsh-sparse-session/use-this-package/switching-the-bundle:
   en: 8a1e24d619e07e7c
   zh: 600884c0d2d329c8
 /deepseek-ai-dsh-sparse-session/use-this-package/measured-effect:
-  en: 5957acc217898d28
-  zh: 9d94addab2833836
+  en: c4b01f7b46aae11b
+  zh: 98683203404f02c5
 /deepseek-ai-dsh-sparse-session/use-this-package/failures:
   en: f24966c51831961d
   zh: 6c3c89ac48804284
@@ -51,8 +54,8 @@
   en: 6f6d254cce256938
   zh: 7ef67e92cb3dda2c
 /deepseek-ai-dsh-sparse-session/known-limitations-and-deferred-work:
-  en: 67a4658593e9b249
-  zh: 1f2430b1afb199b0
+  en: 1a3f9d5137610b97
+  zh: c3e5a1df81c5cd23
 /deepseek-ai-dsh-sparse-session/known-limitations-and-deferred-work/dev-note:
-  en: 7254779879a9c961
-  zh: 6694295d6f1146ad
+  en: 2395004e0d07b33d
+  zh: 923ede3e46d4e646

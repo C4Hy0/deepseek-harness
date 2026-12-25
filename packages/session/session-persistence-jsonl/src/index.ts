@@ -37,7 +37,8 @@ import {
   type SessionPersistenceReserveDeletionOptions,
   type SavedReducedLog, type SessionLogReducer, type SessionLogReducerRegistration, type StoredLogPosition,
 } from '@deepseek-ai/dsh-session-persistence'
-import { ReducedLogs, scanZstdFramesFrom } from './reduced-logs.ts'
+import { ReducedLogs } from './reduced-logs.ts'
+import { DecodedLogLimitError, readAfterPrefix } from './stored-rows.ts'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState, type StoredLogView } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { isDeletionResidue, JsonlSessionDeletionReservation, type JsonlDeletionOwner } from './deletion.ts'
@@ -52,6 +53,7 @@ import {
 } from './format.ts'
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdPrefix, scanZstdFrames,
+  type ZstdFrameDecoder, type ZstdFrameRange,
 } from './zstd.ts'
 import { DURABLE_MKDIR_STAGING_PREFIX, ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
@@ -348,16 +350,41 @@ function waitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<
   })
 }
 
-/** Refuse a saved reduced prefix whose position does not name the first bytes of the stored file. */
-function assertSavedPrefix(buffer: Buffer, { position }: SavedReducedLog): void {
-  if (position.byteLength > buffer.byteLength || crc32(buffer.subarray(0, position.byteLength)) !== position.checksum) {
-    throw /* plain-error: The caller discards the copy and decodes the stored log. */ new Error('its position does not match the stored file')
-  }
+/** What replaces the stored prefix that a saved reduced copy stands for. */
+interface SavedPrefix {
+  /** Reduced rows of the prefix. */
+  readonly rows: Buffer
+  readonly eventCount: number
+  /** Bytes of the header unit at the start of the decoded buffer. */
+  readonly headerBytes: number
+  /** Distance from an offset after the header unit in the decoded buffer to the same byte in the stored file. */
+  readonly shift: number
 }
 
-/** Put saved rows in place of the plaintext rows they stand for. */
-function withSavedRows(buffer: Buffer, { position, rows }: SavedReducedLog): Buffer {
-  return Buffer.concat([buffer.subarray(0, buffer.indexOf(0x0A) + 1), rows, buffer.subarray(position.byteLength)])
+/** Name the stored file in the failure of a decoder. */
+function unreadableLog(error: unknown, id: SessionId, path: string): Error {
+  // A parse-time format refusal predates any SessionHeader, so attach the
+  // artifact this read actually refused; every other parse failure is
+  // committed bytes the decoder cannot interpret — damage, classified for
+  // the seam's stable error vocabulary.
+  if (error instanceof SessionFormatUnsupportedError) {
+    return new SessionFormatUnsupportedError(`${error.message} (raw log: ${path})`, { kind: 'jsonl', path })
+  }
+  return new SessionPersistenceCorruptionError(`session "${id}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
+}
+
+/** Decode complete frames in pieces and stop once their text exceeds a limit. */
+function* decodeWithinLimit(
+  decoder: ZstdFrameDecoder, buffer: Buffer, frames: readonly ZstdFrameRange[], limit: number,
+): Generator<Buffer, void, void> {
+  let remaining = limit
+  for (const { start, end } of frames) {
+    for (const plaintext of decoder.decodeSlices([buffer.subarray(start, end)])) {
+      remaining -= plaintext.length
+      if (remaining < 0) throw new DecodedLogLimitError(limit)
+      yield plaintext
+    }
+  }
 }
 
 /**
@@ -442,10 +469,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
       root: this.root,
       compression: this.compression,
       revisionOf: async path => fileRevision(await stat(path, { bigint: true })),
-      decodeSaved: async (path, id, saved, signal) => {
-        const { bytes, identity } = await readStableJsonlFile(path, signal)
-        return this.decodeStoredLog(path, id, bytes, fileRevision(identity), signal, saved)
-      },
+      decodeSaved: (path, id, saved, limit, signal) => this.decodeAfterPrefix(path, id, saved, limit, signal),
+      unreadable: unreadableLog,
       freeze: events => freezeStoredEvents([...events]),
       writerOf: id => this.tracker.writerOf(id),
       warn: (message) => { ctx.logger.warn(`${name}: ${message}`) },
@@ -803,8 +828,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (view === 'complete' || !this.reducedLogs.active) return this.requireStoredLog(id, signal)
     await this.tracker.closeCompletion(id)
     const selected = await this.findLog(id, signal)
-    const path = selected?.sourceVersion === SESSION_FORMAT_VERSION ? selected.sourcePath : undefined
-    return this.reducedLogs.serve(path, id, view, () => this.requireStoredLog(id, signal), signal)
+    // Absent logs and newer formats are refused there.
+    if (selected === undefined || selected.sourceVersion > SESSION_FORMAT_VERSION) return this.requireStoredLog(id, signal)
+    const source = { path: selected.sourcePath, current: selected.sourceVersion === SESSION_FORMAT_VERSION }
+    return this.reducedLogs.serve(source, id, view, limit => this.requireStoredLog(id, signal, limit), signal)
   }
 
   /**
@@ -816,8 +843,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @returns the validated log, reduced when `view` and the registered reducer say so.
    */
   async serveStoredLog(path: string, expectedId: SessionId, view: StoredLogView, signal?: AbortSignal): Promise<StoredLog> {
-    const complete = (): Promise<CurrentStoredLog> => this.readStoredLog(path, expectedId, signal)
-    return view === 'complete' ? complete() : this.reducedLogs.serve(path, expectedId, view, complete, signal)
+    const complete = (limit?: number): Promise<StoredLog> => this.readStoredLog(path, expectedId, signal, limit)
+    return view === 'complete' ? complete() : this.reducedLogs.serve({ path, current: true }, expectedId, view, complete, signal)
   }
 
   /**
@@ -883,7 +910,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   // --- handle-facing storage internals (package-private via the handle class below) ---
 
   /** Resolve and read one stored log, refusing loudly when the artifact is absent. */
-  private async requireStoredLog(id: SessionId, signal?: AbortSignal): Promise<StoredLog> {
+  private async requireStoredLog(id: SessionId, signal?: AbortSignal, limit?: number): Promise<StoredLog> {
     await this.tracker.closeCompletion(id)
     signal?.throwIfAborted()
     const selected = await this.findLog(id, signal)
@@ -940,14 +967,40 @@ export class JsonlSessionPersistence extends SessionPersistence {
       this.coldLogMemo.set(id, memoized)
       return memoized
     }
-    const current = await readStableJsonlFile(selected.sourcePath, signal)
-    return this.decodeStoredLog(
-      selected.sourcePath,
-      id,
-      current.bytes,
-      fileRevision(current.identity),
-      signal,
-    )
+    return this.decodeWholeFile(selected.sourcePath, id, signal, limit)
+  }
+
+  /** Decode one complete current file unless its text exceeds `limit` bytes. */
+  private async decodeWholeFile(path: string, id: SessionId, signal?: AbortSignal, limit?: number): Promise<CurrentStoredLog> {
+    if (limit !== undefined && (await stat(path)).size > limit) throw new DecodedLogLimitError(limit)
+    const { bytes, identity } = await readStableJsonlFile(path, signal)
+    return this.decodeStoredLog(path, id, bytes, fileRevision(identity), signal, limit)
+  }
+
+  /**
+   * Decode the reduced rows of a saved copy followed by what the file stores after the prefix they stand for. The
+   * prefix itself is only checksummed.
+   */
+  private async decodeAfterPrefix(
+    path: string, id: SessionId, { position, rows }: SavedReducedLog, limit: number, signal?: AbortSignal,
+  ): Promise<CurrentStoredLog> {
+    const file = await open(path, 'r')
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        const before = await file.stat({ bigint: true })
+        const { buffer, headerBytes } = await readAfterPrefix(
+          file.fd, Number(before.size), position, { compression: this.compression, limit: limit - rows.length }, signal,
+        )
+        const after = await stat(path, { bigint: true })
+        // As in every stable read, an append that overlaps the second attempt stays out of view.
+        if (fileRevision(before) !== fileRevision(after) && attempt === 0) continue
+        return await this.decodeStoredLog(path, id, buffer, fileRevision(before), signal, limit, {
+          rows, eventCount: position.eventCount, headerBytes, shift: position.byteLength - headerBytes,
+        })
+      }
+    } finally {
+      await file.close()
+    }
   }
 
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
@@ -1116,9 +1169,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * @param path - the artifact file to read.
    * @param expectedId - the session identity the artifact must carry.
    * @param signal - optional cancellation for the stat/read/decode work.
+   * @param limit - most bytes of decoded text; a larger log rejects with {@link DecodedLogLimitError}.
    * @returns the validated stored log with any torn-tail truncation point.
    */
-  async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<CurrentStoredLog> {
+  async readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal, limit?: number): Promise<CurrentStoredLog> {
     signal?.throwIfAborted()
     const probe = fileRevision(await stat(path, { bigint: true }))
     const memoized = this.coldLogMemo.get(expectedId)
@@ -1127,8 +1181,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       this.coldLogMemo.set(expectedId, memoized)
       return memoized
     }
-    const { bytes, identity } = await readStableJsonlFile(path, signal)
-    return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    return this.decodeWholeFile(path, expectedId, signal, limit)
   }
 
   /** Decode one already-stable current physical snapshot; a complete one is memoized, a `saved` prefix replaces its rows. */
@@ -1138,9 +1191,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
     buffer: Buffer,
     revision: PersistenceRevision,
     signal?: AbortSignal,
-    saved?: SavedReducedLog,
+    limit?: number,
+    saved?: SavedPrefix,
   ): Promise<CurrentStoredLog> {
-    if (saved !== undefined) assertSavedPrefix(buffer, saved)
     let parsed: {
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
@@ -1150,17 +1203,22 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal, saved)
+        parsed = await this.readZstdPrefix(buffer, signal, limit, saved)
       } else {
         signal?.throwIfAborted()
-        const text = saved === undefined ? buffer : withSavedRows(buffer, saved)
+        const text = saved === undefined
+          ? buffer
+          : Buffer.concat([buffer.subarray(0, saved.headerBytes), saved.rows, buffer.subarray(saved.headerBytes)])
+        if (limit !== undefined && text.byteLength > limit) throw new DecodedLogLimitError(limit)
         const { meta, inheritedEventCount, events, committedBytes } = scanLog(text)
         signal?.throwIfAborted()
         parsed = {
           meta,
           inheritedEventCount,
           events,
-          tornTruncateTo: committedBytes < text.byteLength ? committedBytes + buffer.byteLength - text.byteLength : undefined,
+          tornTruncateTo: committedBytes < text.byteLength
+            ? committedBytes - (saved?.rows.byteLength ?? 0) + (saved?.shift ?? 0)
+            : undefined,
           // A torn raw tail is one incomplete JSONL line; it holds no complete
           // record to recover.
           recoveredTail: [],
@@ -1168,17 +1226,11 @@ export class JsonlSessionPersistence extends SessionPersistence {
       }
     } catch (error: unknown) {
       signal?.throwIfAborted()
-      // A parse-time format refusal predates any SessionHeader, so attach the
-      // artifact this read actually refused; every other parse failure is
-      // committed bytes the decoder cannot interpret — damage, classified for
-      // the seam's stable error vocabulary.
-      if (error instanceof SessionFormatUnsupportedError) {
-        throw new SessionFormatUnsupportedError(`${error.message} (raw log: ${path})`, { kind: 'jsonl', path })
-      }
-      throw new SessionPersistenceCorruptionError(`session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
+      if (error instanceof DecodedLogLimitError) throw error
+      throw unreadableLog(error, expectedId, path)
     }
     signal?.throwIfAborted()
-    if (saved !== undefined && parsed.events.length < saved.position.eventCount) {
+    if (saved !== undefined && parsed.events.length < saved.eventCount) {
       throw /* plain-error: The caller discards the copy and decodes the stored log. */ new Error('its rows hold fewer events than its position names')
     }
     await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
@@ -1325,7 +1377,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
-    saved?: SavedReducedLog,
+    limit?: number,
+    saved?: SavedPrefix,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1334,15 +1387,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
     recoveredTail: SessionEvent[]
   }> {
     signal?.throwIfAborted()
-    const { frames, tornStart } = saved === undefined
-      ? scanZstdFrames(buffer) : scanZstdFramesFrom(buffer, saved.position.byteLength)
+    const { frames, tornStart } = scanZstdFrames(buffer)
     signal?.throwIfAborted()
     if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
 
     const decoder = createZstdFrameDecoder()
     let yieldDeadline = performance.now() + ZSTD_DECODE_YIELD_INTERVAL_MS
     try {
-      const decodedFrames = decoder.decode(buffer, frames)
+      const decodedFrames = limit === undefined
+        ? decoder.decode(buffer, frames)
+        : decodeWithinLimit(decoder, buffer, frames, limit - (saved?.rows.length ?? 0))
       signal?.throwIfAborted()
       const headerFrame = decodedFrames.next()
       signal?.throwIfAborted()
@@ -1357,7 +1411,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         signal?.throwIfAborted()
         scanner.write(plaintext)
         remainingFrames -= 1
-        if (remainingFrames > 0 && performance.now() >= yieldDeadline) {
+        if ((remainingFrames > 0 || limit !== undefined) && performance.now() >= yieldDeadline) {
           await scheduler.yield()
           signal?.throwIfAborted()
           yieldDeadline = performance.now() + ZSTD_DECODE_YIELD_INTERVAL_MS
@@ -1398,7 +1452,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         meta: prefix.meta,
         inheritedEventCount: prefix.inheritedEventCount,
         events: prefix.events,
-        tornTruncateTo: tornStart,
+        tornTruncateTo: tornStart + (saved?.shift ?? 0),
         recoveredTail: prefix.events.slice(complete.eventCount),
       }
     } catch (error) {

@@ -5,8 +5,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { isSurfaceEvent, SessionLogOffset, TOOL_NOT_STARTED } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
+import { isSurfaceEvent, SessionLogOffset, SessionSeq, TOOL_NOT_STARTED } from '@deepseek-ai/dsh-session'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 
 /** Where history starts, and what older events keep. */
@@ -29,21 +29,32 @@ const IDENTIFIER = /(?:^id|Id)$/u
 const CONTENT_EVENT = /^(?:user|assistant|developer|system|tool|compaction)\//u
 
 /**
- * Find the history an Agent context no longer uses: everything before the
+ * Finds the history an Agent context no longer uses: everything before the
  * oldest message after which no message left the surface. Messages the latest
  * model answer was based on stay complete in memory until the next answer,
- * because token accounting compares the current surface with them.
- * @param events - contiguous events from seq 0, complete or already reduced.
- * @returns the cut, or undefined when no message left the context.
+ * because token accounting compares the current surface with them. The finder
+ * keeps the type of each event and the surface, never an event.
  */
-export function findHistoryCut(events: readonly SessionEvent[]): HistoryCut | undefined {
-  const latestAnswer = events.findLastIndex(event => event.type === 'assistant/message')
-  const surface: SessionSeq[] = []
-  // A result or system prompt rewritten in place did not leave the context: replacement seq to original seq.
-  const originals = new Map<SessionSeq, SessionSeq>()
-  let answered: readonly SessionSeq[] = []
-  for (const event of events) {
+export class HistoryCutFinder {
+  private readonly surface: SessionSeq[] = []
+  /** A result or system prompt rewritten in place did not leave the context: replacement seq to original seq. */
+  private readonly originals = new Map<SessionSeq, SessionSeq>()
+  private answered: readonly SessionSeq[] = []
+  private lastLeft = -1
+  private readonly types: string[] = []
+  /** One shared string per type, so that a parsed event's own copy is not kept. */
+  private readonly names = new Map<string, string>()
+
+  /**
+   * Take the next event into account.
+   * @param event - event of the log, complete or already reduced.
+   */
+  add(event: SessionEvent): void {
+    const name = this.names.get(event.type) ?? event.type
+    this.names.set(name, name)
+    this.types.push(name)
     if (isSurfaceEvent(event)) {
+      const { surface } = this
       const { surfaceOp } = event
       if (surfaceOp === 'append') {
         surface.push(event.seq)
@@ -52,36 +63,56 @@ export function findHistoryCut(events: readonly SessionEvent[]): HistoryCut | un
         const removed = surface.splice(start, surface.indexOf(surfaceOp.endSeq) - start + 1, event.seq)
         const [only] = removed
         if (removed.length === 1 && only !== undefined && (event.type === 'tool/result' || event.type === 'system/message')) {
-          originals.set(event.seq, only)
+          this.originals.set(event.seq, only)
+        } else {
+          for (const seq of removed) this.lastLeft = Math.max(this.lastLeft, seq)
         }
       }
     }
-    if (event.seq === latestAnswer) answered = [...surface]
+    if (event.type === 'assistant/message') this.answered = [...this.surface]
   }
 
-  const inContext = new Set(surface)
-  const superseded = new Set(originals.values())
-  let start = events.findLastIndex(event => isSurfaceEvent(event) && !inContext.has(event.seq) && !superseded.has(event.seq)) + 1
-  if (start === 0) return undefined
-  // The end markers of the step and turn whose messages are gone would open the history without their start.
-  while (events[start]?.type === 'step/end' || events[start]?.type === 'turn/end') start++
+  /**
+   * Find the cut after the events added so far.
+   * @returns the cut, or undefined when no message left the context.
+   */
+  finish(): HistoryCut | undefined {
+    const { surface, answered, originals, types } = this
+    let start = this.lastLeft + 1
+    if (start === 0) return undefined
+    // The end markers of the step and turn whose messages are gone would open the history without their start.
+    while (types[start] === 'step/end' || types[start] === 'turn/end') start++
 
-  const kept = new Set([...surface, ...answered].filter(seq => seq < start))
-  // Validation and tool review match a complete model message with the records of its calls.
-  let inKeptStep = false
-  for (const event of events.slice(0, start)) {
-    if (event.type === 'assistant/message') inKeptStep = kept.has(event.seq)
-    else if (event.type === 'step/end') inKeptStep = false
-    else if (inKeptStep && event.type.startsWith('tool/') && event.type !== 'tool/result') kept.add(event.seq)
-  }
-  const rewritten = new Set<SessionSeq>()
-  for (const replacement of originals.keys()) {
-    if (replacement < start && !kept.has(replacement)) continue
-    for (let seq = originals.get(replacement); seq !== undefined; seq = originals.get(seq)) {
-      if (seq < start && !kept.has(seq)) rewritten.add(seq)
+    const kept = new Set([...surface, ...answered].filter(seq => seq < start))
+    // Validation and tool review match a complete model message with the records of its calls.
+    let inKeptStep = false
+    for (let index = 0; index < start; index++) {
+      const type = types[index] as string
+      const seq = SessionSeq(index)
+      if (type === 'assistant/message') inKeptStep = kept.has(seq)
+      else if (type === 'step/end') inKeptStep = false
+      else if (inKeptStep && type.startsWith('tool/') && type !== 'tool/result') kept.add(seq)
     }
+    const rewritten = new Set<SessionSeq>()
+    for (const replacement of originals.keys()) {
+      if (replacement < start && !kept.has(replacement)) continue
+      for (let seq = originals.get(replacement); seq !== undefined; seq = originals.get(seq)) {
+        if (seq < start && !kept.has(seq)) rewritten.add(seq)
+      }
+    }
+    return { historyStart: SessionLogOffset(start), kept, rewritten, surface: [...surface] }
   }
-  return { historyStart: SessionLogOffset(start), kept, rewritten, surface }
+}
+
+/**
+ * Find the cut of a log in memory.
+ * @param events - contiguous events from seq 0, complete or already reduced.
+ * @returns the cut, or undefined when no message left the context.
+ */
+export function findHistoryCut(events: readonly SessionEvent[]): HistoryCut | undefined {
+  const finder = new HistoryCutFinder()
+  for (const event of events) finder.add(event)
+  return finder.finish()
 }
 
 /** Replace one long string by a short digest, so equal values stay equal and nonempty while the text is gone. */
@@ -130,14 +161,24 @@ function stripMessageContent(event: SessionEvent<'tool/result' | 'system/message
 }
 
 /**
+ * Remove the content of one event unless the cut keeps it.
+ * @param event - event of the log the cut was found in.
+ * @param cut - result of {@link HistoryCutFinder}.
+ * @returns the reduced event, or `event` itself when nothing is removed.
+ */
+export function reduceEvent(event: SessionEvent, cut: HistoryCut): SessionEvent {
+  if (event.seq >= cut.historyStart || cut.kept.has(event.seq)) return event
+  return cut.rewritten.has(event.seq)
+    ? stripMessageContent(event as SessionEvent<'tool/result' | 'system/message'>)
+    : stripContent(event)
+}
+
+/**
  * Remove the content of every event before a cut, except what the cut keeps.
  * @param events - contiguous events from seq 0.
  * @param cut - result of {@link findHistoryCut} for the same events.
  * @returns the same number of events; unchanged events are the same objects.
  */
 export function reduceEvents(events: readonly SessionEvent[], cut: HistoryCut): SessionEvent[] {
-  return events.map((event) => {
-    if (event.seq >= cut.historyStart || cut.kept.has(event.seq)) return event
-    return cut.rewritten.has(event.seq) ? stripMessageContent(event as SessionEvent<'tool/result' | 'system/message'>) : stripContent(event)
-  })
+  return events.map(event => reduceEvent(event, cut))
 }

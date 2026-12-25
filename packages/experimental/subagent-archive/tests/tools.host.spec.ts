@@ -32,15 +32,15 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-/** Answers from `script`, else at once; a task that contains `hang` keeps its turn open until it is cancelled. */
+/** Answers from `answers`, else at once; a task that contains `hang` keeps its turn open until it is cancelled. */
 class Replies extends MockAdapter {
-  readonly script: StreamChunk[][] = []
+  readonly answers: StreamChunk[][] = []
 
   constructor() { super([]) }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (!JSON.stringify(options.messages).includes('hang')) {
-      yield* this.script.shift() ?? textResponse('done')
+      yield* this.answers.shift() ?? textResponse('done')
       return
     }
     await new Promise<void>((_resolve, reject) => {
@@ -146,7 +146,7 @@ describe('the archive tools', () => {
   it('let the model archive a subagent and give its name to a new one within a turn', async () => {
     const { ctx, lead, adapter } = await boot()
     const old = await start(ctx, lead, 'worker')
-    adapter.script.push(toolCallResponse('archive', 'archive_agent', { agent: 'worker' }), toolCallResponse('list', 'list_archived_agents', {}))
+    adapter.answers.push(toolCallResponse('archive', 'archive_agent', { agent: 'worker' }), toolCallResponse('list', 'list_archived_agents', {}))
     lead.followup(createUserMessage({ content: [{ type: 'text', text: 'clean up' }], source: { kind: 'user' } }))
     await lead.whenIdle()
     const results = (await lead.session.readEvents()).filter(event => event.type === 'tool/result').map(event => JSON.stringify(event.data))

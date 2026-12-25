@@ -267,6 +267,24 @@ describe('Zstandard frame structure', () => {
     }
   })
 
+  it('decodes frames from input slices in pieces, through both implementations', async () => {
+    const plaintext = Buffer.from(Array.from({ length: 40_000 }, (_, index) => String(index * 7919)).join(' '))
+    const frame = await compressZstdFrame(plaintext)
+    const slices = Array.from({ length: Math.ceil(frame.length / 5000) }, (_, index) => frame.subarray(index * 5000, (index + 1) * 5000))
+    const corrupt = Buffer.from(frame)
+    corrupt[corrupt.length - 1] = corrupt[corrupt.length - 1]! ^ 0xFF
+    for (const create of [() => new PublicZstdFrameDecoder(), () => NodePrivateZstdFrameDecoder.create()!]) {
+      const decoder = create()
+      if (decoder instanceof NodePrivateZstdFrameDecoder) (decoder as object as { output: Buffer }).output = Buffer.allocUnsafe(4096)
+      for (const input of [slices, [frame]]) {
+        expect(Buffer.concat(Array.from(decoder.decodeSlices(input), chunk => Buffer.from(chunk))).equals(plaintext)).toBe(true)
+      }
+      expect(() => Array.from(decoder.decodeSlices([corrupt]))).toThrow()
+      decoder.close()
+      expect(() => Array.from(decoder.decodeSlices([frame]))).toThrow(/closed/)
+    }
+  })
+
   it('assembles private-decoder output at and beyond its reusable chunk boundary', async () => {
     for (const length of [8, 9]) {
       const plaintext = Buffer.alloc(length, 0x61)

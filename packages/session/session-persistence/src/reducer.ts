@@ -42,8 +42,33 @@ export interface SavedReducedLog {
   readonly reduction: SessionLogReduction
 }
 
+/** A complete stored log that is too large to decode at once; its events are read one at a time. */
+export interface StreamedSessionLog {
+  readonly header: SessionHeader
+  /**
+   * Read the complete stored events from seq 0. Every call covers the same events.
+   * @param visit - receives each deeply frozen event in order; return false to stop reading.
+   * @returns resolution after the last event.
+   */
+  read(visit: (event: SessionEvent) => boolean): Promise<void>
+}
+
+/** Most decoded log text that opening a Session may hold in memory. */
+export interface DecodedLogLimit {
+  /** Bytes of decoded rows. */
+  readonly bytes: number
+  /** What a user can do when a Session does not open within the limit, as the end of an error message. */
+  readonly advice: string
+}
+
 /** Decides what handles return for older events. Registered through {@link SessionPersistence.registerLogReducer}. */
 export interface SessionLogReducer {
+  /**
+   * Limit for opening current-format logs that no saved copy covers, and for what follows a copy. A larger log is
+   * offered to {@link reduceStreamed} instead of being decoded at once, and is refused with `SessionLogTooLargeError`
+   * when its reduced form exceeds the limit too. Opens that decode without a copy run one after the other.
+   */
+  readonly limit: DecodedLogLimit
   /**
    * Look up a saved copy. The backend uses it only after its position matches
    * the stored bytes and the combined log passes the ordinary validation.
@@ -58,6 +83,18 @@ export interface SessionLogReducer {
    * @returns the reduced log, or undefined when nothing is removed.
    */
   reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>
+  /**
+   * Reduce a log that exceeds {@link limit} without holding its events.
+   * @param log - reads the stored events, as often as needed.
+   * @returns the rows and reduction for a saved copy of everything read, or undefined when the rows exceed the limit.
+   */
+  reduceStreamed(log: StreamedSessionLog): Promise<Omit<SavedReducedLog, 'position'> | undefined>
+  /**
+   * Keep a copy made by {@link reduceStreamed}, after the backend decoded and validated it.
+   * @param id - Session the copy belongs to.
+   * @param copy - the copy with its position; it suits `read`.
+   */
+  store(id: SessionId, copy: SavedReducedLog): void
   /**
    * Drop the saved copy of one log.
    * @param id - Session whose copy is dropped.

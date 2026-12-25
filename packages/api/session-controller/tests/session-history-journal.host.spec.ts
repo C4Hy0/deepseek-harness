@@ -132,7 +132,7 @@ describe('Session history raw journal', () => {
     expect((await followed.next()).value).toMatchObject({ type: 'event' })
 
     session.readonlyView().substituteEvents?.([], {
-      historyStart: SessionLogOffset(3), states: {}, foldableStates: [], readCompleteHistory: () => [],
+      historyStart: SessionLogOffset(3), states: {}, foldableStates: [], visitCompleteHistory: () => {},
     })
     ctx.emit('session-data/history-changed', session.id)
     expect(await followed.next()).toEqual({ done: true, value: undefined })

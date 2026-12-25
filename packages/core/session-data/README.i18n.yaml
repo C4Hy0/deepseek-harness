@@ -24,8 +24,11 @@
   en: 3e0bac58ca43e3b4
   zh: 954defe3634bd7f9
 /deepseek-ai-dsh-session-data/use-this-package/read-only-and-writable-data:
-  en: acbaae57412773c6
-  zh: 258a58b4c3af49cc
+  en: f75f9063a358665a
+  zh: 5ce7b1ac50525257
+/deepseek-ai-dsh-session-data/use-this-package/replace-held-events:
+  en: bc72aed2548e65b1
+  zh: 1d029c2bb22ccf36
 /deepseek-ai-dsh-session-data/use-this-package/register-and-read-state:
   en: ab5315fc6e62d580
   zh: 0e2b72813e0b0513
@@ -33,8 +36,8 @@
   en: fc49cf81055e88ad
   zh: d1ee3221927ef243
 /deepseek-ai-dsh-session-data/use-this-package/errors:
-  en: 8bbab30a59567512
-  zh: 0468efc4f3896875
+  en: 9dff9218f1d3da70
+  zh: 4f83cff448eafdc8
 /deepseek-ai-dsh-session-data/use-this-package/module-augmentation:
   en: 8b2f51c0ea9ccad3
   zh: cc20f2982c0114a9

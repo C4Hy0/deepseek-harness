@@ -53,7 +53,7 @@ kind: "package-reference"
 
 `open(id, { mode: 'write' })` 获取后端写句柄，读取完整的已存储日志，并用合成结束事件关闭中断的最后一轮。它在返回前存储这些结束事件，因此返回的数据已与存储一致。数据在 `close()` 前拥有该句柄；`close()` 是幂等的，`flush()` 与 `close()` 按调用顺序运行，因此失败的 flush 不会阻塞之后的 close。读取或修复失败会释放句柄，并以原始错误拒绝。
 
-`open(id, { mode: 'read' })` 读取完整的已存储日志，在返回前释放读句柄，并把中断轮次的结束事件仅保留在内存中；读取方从不写入存储。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。挂载了 `ctx.sessionProjectionCache` 时，读打开会用身份与所打开数据匹配的行（`checkpointRowsFor`）播种该数据的 State Map，并把每个播种的 key 折叠到日志末尾以校验其行；被已注册的 `stateVersion`、`stateSchema` 或转移函数拒绝的行会被丢弃，该 key 在首次读取时从 `init` 折叠。打开绝不因某一行而抛错。`getStatesFromCache(header, keys?, options?)` 解码缓存为某个 header 接受的行（`checkpointRowsForHeader`），不运行转移函数、不打开日志；`options.acceptLowerFormatVersion: true` 也接受更低 Session 格式版本写下的记录，更高的永远不接受。
+`open(id, { mode: 'read' })` 读取完整的已存储日志，在返回前释放读句柄，并把中断轮次的结束事件仅保留在内存中；读取方从不写入存储。结果是只读快照（`ReadonlyPersistedSessionData`），其 `persistedEventCount` 只统计已存储事件，其 `append` 以 `SESSION_DATA_READONLY` 拒绝。未通过 Session 校验的已存储日志以 `SESSION_DATA_CORRUPT` 拒绝，并携带校验消息与原因。挂载了 `ctx.sessionProjectionCache` 时，读打开会用身份与所打开数据匹配的行（`checkpointRowsFor`）播种该数据的 State Map，并把每个播种的 key 折叠到日志末尾以校验其行；被已注册的 `stateVersion`、`stateSchema` 或转移函数拒绝的行会被丢弃，该 key 在首次读取时从 `init` 折叠。打开绝不因某一行而抛错。`getStatesFromCache(header, keys?, options?)` 解码缓存为某个 header 接受的行（`checkpointRowsForHeader`），不运行转移函数、不打开日志；`options.acceptLowerFormatVersion: true` 也接受更低 Session 格式版本写下的记录，更高的永远不接受。读打开在返回之前会发出 [`session-data/opened`](../../core/session-data/README.zh.md#replace-held-events) 并等待其监听器。
 
 没有挂载后端或后端报告 Session 不存在时，两种模式都以 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError` 拒绝。后端抛出的错误原样传出。
 
@@ -119,7 +119,7 @@ kind: "package-reference"
 这些限制说明本服务尚未负责的内容。它们是当前包约束，不是任务积压。
 
 - **实时事件经由后端而非数据到达存储**——Session 进入 Store 后，持久化后端的 `session/event` 监听器存储每个已提交事件；`flush()` 只写入该时刻之前追加的事件。
-- **每个打开的 Session 在内存中持有完整日志**——两种打开模式都在返回前读取整个已存储日志。
+- **每个打开的 Session 在内存中持有完整日志**——两种打开模式都在返回前读取整个已存储日志。可选的 [`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 插件随后会释放没有 Agent 上下文使用的 payload。
 - **仅内存数据无法再次打开**——没有后端时，即使是本服务创建的 Session，`open` 也报告 `SessionPersistenceNotFoundError`。
 
 <a id="dev-note"></a>

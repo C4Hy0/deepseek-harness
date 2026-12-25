@@ -70,6 +70,8 @@ export interface SessionLogSnapshot {
   inheritedEventCount: SessionLogOffset
   /** Cloned contiguous raw events after in-memory interrupted-turn balancing and replay validation. */
   events: SessionEvent[]
+  /** Seq from which events are complete. Above 0 while a log reducer removes older content from `events`; storage stays complete. */
+  historyStart: SessionLogOffset
 }
 
 /** Lightweight metadata for one event within a logical session. */

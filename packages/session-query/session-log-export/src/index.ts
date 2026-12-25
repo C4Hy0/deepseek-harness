@@ -12,6 +12,7 @@ import {
   flushLiveSessionLog,
   readSessionLogText,
   sessionLogExportDeps,
+  SessionHistoryUnavailableError,
   sessionLogZipFilename,
   streamSessionLogZip,
   type SessionLogCompressionLevel,
@@ -143,6 +144,7 @@ async function sessionMarkdownResponse(ctx: Context, request: Request): Promise<
     request.signal.throwIfAborted()
     const snapshot = await sessionQuery.readSession(sessionId)
     request.signal.throwIfAborted()
+    if (snapshot.historyStart > 0) return historyUnavailable(new SessionHistoryUnavailableError(sessionId))
     const metadata = await ctx.get('sessionPersistence')?.stat(sessionId, { signal: request.signal })
     request.signal.throwIfAborted()
     return new Response(formatSessionMarkdown(snapshot.events, metadata?.location?.path), {
@@ -168,6 +170,11 @@ function isSessionNotFound(error: unknown): boolean {
   return error instanceof Error
     && 'code' in error
     && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND'
+}
+
+/** Answer an export that would silently lack older history; the message names no host path. */
+function historyUnavailable(error: SessionHistoryUnavailableError): Response {
+  return new Response(error.message, { status: 409 })
 }
 
 async function sessionLogExportResponse(
@@ -204,8 +211,9 @@ async function sessionLogExportResponse(
     await flushLiveSessionLog(deps, sessionId, request.signal)
     rootContent = await readSessionLogText(deps.sessionPersistence, sessionId, request.signal)
     request.signal.throwIfAborted()
-  } catch {
+  } catch (error: unknown) {
     request.signal.throwIfAborted()
+    if (error instanceof SessionHistoryUnavailableError) return historyUnavailable(error)
     // Root preparation failure (flush, open, or read): answer 500 without
     // echoing the error, which may carry absolute host paths into the
     // browser error bar.

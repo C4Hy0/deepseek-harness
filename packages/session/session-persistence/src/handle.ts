@@ -4,7 +4,9 @@
  * @module @deepseek-ai/dsh-session-persistence/handle
  */
 
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
+import type {
+  SessionEvent, SessionHeader, SessionHistoryReduction, SessionId, SessionLogOffset, SessionSeedEventState,
+} from '@deepseek-ai/dsh-session'
 
 /**
  * Log access granted by an open. `write` is read-write: the session's single
@@ -28,6 +30,8 @@ export interface SessionHandleReadResult {
   readonly eventState: SessionSeedEventState
   /** Event values in a caller-owned outer array. */
   readonly events: readonly SessionEvent[]
+  /** Present when a registered {@link SessionLogReducer} removed content from older events of the log. */
+  readonly reduction?: SessionHistoryReduction
 }
 
 /** Options for {@link SessionHandle.append}. */

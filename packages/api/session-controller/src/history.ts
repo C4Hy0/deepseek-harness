@@ -127,6 +127,7 @@ export function rejectNotFound(address: SessionAddress): never {
  * @param maxMessages - message budget.
  * @param throughSeq - inclusive log cut.
  * @param turnWindow - optional turn-boundary stop rule.
+ * @param historyStart - seq of the oldest event a page may contain; events before it lost their content.
  * @returns the page events and whether older events remain.
  */
 export function paginate(
@@ -135,12 +136,13 @@ export function paginate(
   maxMessages: number,
   throughSeq: SessionSeqCursor,
   turnWindow?: SessionPageRequest['turnWindow'],
+  historyStart: SessionLogOffsetType = SessionLogOffset(0),
 ): { readonly events: SessionEvent[]; readonly hasMore: boolean } {
   const end = SessionLogOffset(Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1))
   let count = 0
   let turns = 0
-  let cut = SessionLogOffset(0)
-  for (let index = end - 1; index >= 0; index--) {
+  let cut = historyStart
+  for (let index = end - 1; index >= historyStart; index--) {
     const event = events[index] as SessionEvent
     if (turnWindow !== undefined && event.type === 'turn/start') {
       turns++
@@ -159,11 +161,11 @@ export function paginate(
       }
     }
     if (count >= maxMessages) {
-      cut = SessionLogOffset(groupStart)
+      cut = SessionLogOffset(Math.max(groupStart, historyStart))
       break
     }
   }
-  return { events: events.slice(cut, end), hasMore: cut > 0 }
+  return { events: events.slice(cut, Math.max(cut, end)), hasMore: cut > historyStart }
 }
 
 /**

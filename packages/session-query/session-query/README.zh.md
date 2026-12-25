@@ -45,6 +45,8 @@ kind: "package-reference"
 
 不带正文的记录只公开 `SessionHeader.isSeeded`。返回事件正文的读取（`readSession`、`readSurface`、`readEvent`）与保留的 `SessionObservation` 值还携带精确 `inheritedEventCount`，因此调用方无需从日志推断切点即可区分继承事件与自有事件。
 
+[日志精简器](../../session/session-persistence/README.zh.md#reduce-logs)移除较早事件的内容期间，查询只覆盖从 `historyStart` 开始的事件：`readEvent` 和 `traceEvent` 对更早的 seq 返回 `SESSION_QUERY_EVENT_NOT_FOUND`，窗口、事件列表和搜索文档从该处开始，`readSession` 返回清空后的事件并附带 `historyStart`。
+
 ### 过滤器
 
 `SessionResultFilter` 按 id、可空 cwd、创建时间范围、可空父级或来源可用性缩小会话范围；`SessionEventResultFilter` 按 seq/时间范围、事件类型、表层或字面文本缩小事件范围。过滤器数组使用 AND 连接，同一子句内的列表值使用 OR；空列表值不匹配任何内容，范围包含端点，格式错误的范围或未知的封闭联合值以 `SESSION_QUERY_INVALID_FILTER` 失败。

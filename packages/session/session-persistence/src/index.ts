@@ -11,6 +11,7 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
+import type { SessionLogReducer, SessionLogReducerRegistration } from './reducer.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
 
 // Re-export the metadata vocabulary so Consumers import it from the Service Definition.
@@ -36,6 +37,9 @@ export {
   sessionFormatVersionRefusal,
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'
+export type {
+  ReducedSessionLog, ReducibleSessionLog, SavedReducedLog, SessionLogReducer, SessionLogReducerRegistration, StoredLogPosition,
+} from './reducer.ts'
 export {
   SESSION_FORK_INHERITED_COUNT_MISMATCH,
   assertContiguous,
@@ -122,6 +126,12 @@ export interface SessionInspection extends SessionStorageMetadata {
 export interface SessionPersistenceOpenOptions {
   /** Optional cancellation observed before backend work starts. */
   readonly signal?: AbortSignal
+  /**
+   * Return complete events even while a {@link SessionLogReducer} is
+   * registered. Only for operations that carry the stored history on, such as
+   * a fork; readers that show or export history leave it out.
+   */
+  readonly complete?: boolean
 }
 
 /** Options for {@link SessionPersistence.stat}. */
@@ -365,13 +375,28 @@ export abstract class SessionPersistence extends Service {
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
 
   /**
-   * Drop the decoded copy of one stored log that the backend may keep in
-   * memory to speed up a repeated read. Stored files, open handles, and
-   * revisions are unaffected; the next read decodes the log again. The base
+   * Drop the decoded copies of one stored log that the backend or its open
+   * write handle may keep in memory to speed up a repeated read. Stored files
+   * and revisions are unaffected; the next read decodes the log again. The base
    * implementation, for a backend that keeps no such copy, does nothing.
    * @param _id - the stored session whose decoded copy is dropped.
    */
   releaseDecodedLog(_id: SessionId): void {}
+
+  /**
+   * Let one plugin decide what handles return for older events. The
+   * registration is an effect on the calling context's fiber. While it lasts,
+   * `read` handles return reduced logs, `write` handles return a saved reduced
+   * log when one is suitable, and revisions differ from those of complete
+   * logs, so caches keyed by them reload. Appends, deletions, forks, and
+   * stored files are unaffected.
+   * @param _reducer - the only reducer of this backend.
+   * @returns the registration, or undefined from the base implementation, for a backend that always returns complete logs.
+   * @throws when another reducer is registered.
+   */
+  registerLogReducer(_reducer: SessionLogReducer): SessionLogReducerRegistration | undefined {
+    return undefined
+  }
 
   /**
    * Report the optional operations this backend supports.

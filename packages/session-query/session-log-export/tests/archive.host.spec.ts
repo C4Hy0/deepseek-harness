@@ -296,6 +296,14 @@ describe('readSessionLogText', () => {
       .resolves.toBeUndefined()
   })
 
+  it('refuses a log whose older events lost their content', async () => {
+    const stored = log('reduced')
+    const handle = { ...readHandle(stored), read: async () => ({ eventState: 'detached', events: stored.events, reduction: { historyStart: 1 } }) }
+    await expect(SessionLogExport.readSessionLogText({ open: async () => handle } as never, sid('reduced'))).rejects.toMatchObject({
+      name: 'SessionHistoryUnavailableError', message: expect.stringContaining('turn the plugin off first') as string,
+    })
+  })
+
   it('propagates a non-not-found open failure', async () => {
     const persistence = {
       open: async () => { throw new Error('EACCES: permission denied') },
@@ -332,6 +340,19 @@ describe('session.export download endpoint', () => {
     expect(response.headers.get('content-disposition')).toContain('dsh-session-session-root.zip')
     expect(response.body).toBeNull()
     expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('refuses a root whose older history is unavailable and says how to export it', async () => {
+    const stored = log('session-root')
+    const open = vi.fn(async () => ({
+      ...readHandle(stored),
+      read: async () => ({ eventState: 'detached', events: stored.events, reduction: { historyStart: 1 } }),
+    }) as never)
+    const response = await toFetchHandler(await buildApi({}, [], { open })).fetch(
+      new Request('http://host/api/session.export?sessionId=session-root'),
+    )
+    expect(response.status).toBe(409)
+    expect(await response.text()).toContain('turn the plugin off first')
   })
 
   it('returns a bodyless preparation error from HEAD', async () => {

@@ -47,7 +47,7 @@ import {
   SessionQueryError,
   type Config,
 } from './config.ts'
-import { SessionCorpus } from './corpus.ts'
+import { SessionCorpus, type LogicalSession } from './corpus.ts'
 import { sessionListMetadataDefinition } from './list-metadata.ts'
 import {
   SessionObservationReader,
@@ -213,6 +213,7 @@ export abstract class SessionQueryEngine extends Service {
       session: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
       events: loaded.events.map(snapshotSessionEvent),
+      historyStart: loaded.historyStart,
     }
   }
 
@@ -287,7 +288,7 @@ export abstract class SessionQueryEngine extends Service {
    */
   async listEvents(sessionId: SessionId): Promise<SessionEventRecord[]> {
     const loaded = await this._corpus.load(sessionId)
-    return tracing.eventRecords(sessionId, loaded.events)
+    return tracing.eventRecords(sessionId, loaded.events).slice(loaded.historyStart)
   }
 
   /**
@@ -318,7 +319,7 @@ export abstract class SessionQueryEngine extends Service {
     filters: readonly SessionEventResultFilter[],
   ): Promise<SessionEventSearchDocument[]> {
     const loaded = await this._corpus.load(sessionId)
-    const documents = buildSessionEventSearchDocuments(sessionId, loaded.events)
+    const documents = buildSessionEventSearchDocuments(sessionId, loaded.events, loaded.historyStart)
     return filterSessionEventDocuments(documents, filters)
   }
 
@@ -361,6 +362,7 @@ export abstract class SessionQueryEngine extends Service {
   async traceEvent(request: SessionEventTraceRequest, signal?: AbortSignal): Promise<SessionEventTraceObservation> {
     const loaded = await this._corpus.load(request.sessionId, signal)
     signal?.throwIfAborted()
+    assertInHistory(loaded, request.seq)
     return {
       session: loaded.header,
       ...tracing.traceEvent(request.sessionId, loaded.events, request.seq),
@@ -390,6 +392,7 @@ export abstract class SessionQueryEngine extends Service {
   ): Promise<SessionEventWindow> {
     const loaded = await this._corpus.load(sessionId, signal)
     signal?.throwIfAborted()
+    assertInHistory(loaded, seq)
     const target = loaded.events[seq]
     if (target === undefined || target.seq !== seq) {
       throw new SessionQueryError(
@@ -397,7 +400,7 @@ export abstract class SessionQueryEngine extends Service {
         'SESSION_QUERY_EVENT_NOT_FOUND',
       )
     }
-    const startSeq = SessionSeq(Math.max(0, seq - before))
+    const startSeq = SessionSeq(Math.max(loaded.historyStart, seq - before))
     const endSeq = SessionSeq(Math.min(loaded.events.length - 1, seq + after))
     const targetSnapshot = snapshotSessionEvent(target)
     const events = loaded.events.slice(startSeq, endSeq + 1)
@@ -424,6 +427,15 @@ export abstract class SessionQueryEngine extends Service {
     }
     return value
   }
+}
+
+/** Refuse an event whose content the read log no longer has, instead of returning it without content. */
+function assertInHistory({ header, historyStart }: LogicalSession, seq: SessionSeqType): void {
+  if (seq >= historyStart) return
+  throw new SessionQueryError(
+    `session "${header.id}" offers no event at seq ${seq}: its available history starts at seq ${historyStart}`,
+    'SESSION_QUERY_EVENT_NOT_FOUND',
+  )
 }
 
 export default SessionQueryEngine

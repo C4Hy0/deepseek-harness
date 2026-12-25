@@ -52,8 +52,8 @@ export interface JsonlHandleStorage {
   truncateTornTail(header: SessionHeader, truncateTo: number): Promise<void>
   /** Resolve the current-generation artifact path, or `undefined` when absent. */
   resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined>
-  /** Read and validate the stored log at `path`, including its established event aliasing state. */
-  readStoredLog(path: string, expectedId: SessionId, signal?: AbortSignal): Promise<SessionHandleReadResult>
+  /** Read and validate the stored log at `path` as `view` receives it, including its established event aliasing state. */
+  serveStoredLog(path: string, expectedId: SessionId, view: StoredLogView, signal?: AbortSignal): Promise<SessionHandleReadResult>
   /** Whether the id is still a created-but-unmaterialized session here. */
   hasPendingSession(id: SessionId): boolean
   /** Acquire the session's cross-process write lock in its artifact directory. */
@@ -61,6 +61,9 @@ export interface JsonlHandleStorage {
   /** Drop the handle's bookkeeping on close. */
   releaseHandle(handle: JsonlSessionHandle, materialized: boolean): void
 }
+
+/** Who receives a stored log: a `complete` view is never reduced, the others follow the registered reducer. */
+export type StoredLogView = SessionAccess | 'complete'
 
 /** Mutable per-handle log state; a write handle is its session's single mutator. */
 export interface StorageHandleState {
@@ -74,6 +77,8 @@ export interface StorageHandleState {
   recoveredTail?: SessionEvent[] | undefined
   /** Exact fork-inherited prefix length stored with the log; `0` when unseeded. */
   inheritedEventCount: SessionLogOffset
+  /** Whether reads ignore the registered reducer. */
+  readonly complete?: boolean
   /** The validated stored prefix from a write open, served to reads until the first append. */
   primed?: SessionHandleReadResult | undefined
 }
@@ -161,9 +166,15 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /** Read one slice from the prepared historical prefix retained by this handle. */
+  /** Drop the log decoded at open while the stored file alone can serve the next read. */
+  releasePrimed(): void {
+    const { tornTruncateTo, recoveredTail = [] } = this.state
+    if (this.access === 'write' && tornTruncateTo === undefined && recoveredTail.length === 0) this.state.primed = undefined
+  }
+
   private readPrimed(source: SessionHandleReadResult, offset: number, length: number): SessionHandleReadResult {
     this.observedLength = Math.max(this.observedLength, source.events.length)
-    return { eventState: source.eventState, events: source.events.slice(offset, offset + length) }
+    return sliceOf(source, offset, length)
   }
 
   /** Read one current physical generation and enforce this handle's monotonic view. */
@@ -173,15 +184,28 @@ export class JsonlSessionHandle implements SessionHandle {
     length: number,
     signal?: AbortSignal,
   ): Promise<SessionHandleReadResult> {
-    const source = await this.storage.readStoredLog(path, this.id, signal)
+    const source = await this.storage.serveStoredLog(path, this.id, this.state.complete === true ? 'complete' : this.access, signal)
     if (source.events.length < this.observedLength) {
       throw new Error(`session "${this.id}": stored log shrank below a previously observed prefix (${source.events.length} < ${this.observedLength})`)
     }
     this.observedLength = source.events.length
-    return {
-      eventState: source.eventState,
-      events: source.events.slice(offset, offset + length),
-    }
+    return sliceOf(source, offset, length)
+  }
+
+  /**
+   * Store every accepted event and report how many the log then holds.
+   * @param measure - reads the physical length while no append runs.
+   * @returns the event count and physical length, or undefined while the file holds other bytes than those events.
+   */
+  async storedExtent(measure: () => Promise<number>): Promise<{ readonly eventCount: number; readonly byteLength: number } | undefined> {
+    await this.drainLive()
+    let extent: { eventCount: number; byteLength: number } | undefined
+    await this.run('measure', async () => {
+      const { materialized, tornTruncateTo, recoveredTail, cursor } = this.state
+      if (!materialized || tornTruncateTo !== undefined || (recoveredTail?.length ?? 0) > 0) return
+      extent = { eventCount: cursor, byteLength: await measure() }
+    })
+    return extent
   }
 
   /**
@@ -379,6 +403,15 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 }
 
+/** Cut one read result out of a decoded log. */
+function sliceOf(source: SessionHandleReadResult, offset: number, length: number): SessionHandleReadResult {
+  return {
+    eventState: source.eventState,
+    events: source.events.slice(offset, offset + length),
+    ...source.reduction === undefined ? {} : { reduction: source.reduction },
+  }
+}
+
 /** One created-but-unmaterialized session tracked in this process only. */
 export interface PendingSession {
   readonly header: SessionHeader
@@ -489,6 +522,15 @@ export class JsonlBackendTracker {
    */
   closeCompletion(id: SessionId): Promise<void> | undefined {
     return this.writers.get(id)?.closeCompletion
+  }
+
+  /**
+   * The open write handle of one Session, if this process holds it.
+   * @param id - Session to look up.
+   * @returns the handle, or undefined without one or while it is being constructed.
+   */
+  writerOf(id: SessionId): JsonlSessionHandle | undefined {
+    return this.writers.get(id) ?? undefined
   }
 
   /**

@@ -131,7 +131,8 @@ export class SessionTelemetryCoordinator {
    * runs during this call, so an on-demand caller retains no copied records
    * before requesting capture and uses the policy mounted at that time.
    * Backend and policy failures remain contained per event and do not starve
-   * later events in the same replay.
+   * later events in the same replay. Events whose content the Session no longer
+   * holds are left out.
    * @param session - session whose current canonical-log prefix may be handed over.
    * @param throughSeq - optional last sequence included in this capture.
    */
@@ -141,8 +142,9 @@ export class SessionTelemetryCoordinator {
       ?? (this.options.includeHistory === true || start === 0 ? -1 : SessionSeq(start - 1))
     // Containment is PER EVENT: one rejected record is withheld fail-closed
     // while the rest of the historical replay proceeds.
+    const first = Math.max(cursor + 1, session.readonlyView().reduction?.historyStart ?? 0)
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    for (const event of session.snapshotEvents(SessionLogOffset(cursor + 1))) {
+    for (const event of session.snapshotEvents(SessionLogOffset(first))) {
       if (throughSeq !== undefined && event.seq > throughSeq) break
       this.contain(() => {
         this.captureEvent(session, event)

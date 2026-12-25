@@ -17,6 +17,8 @@ export interface ColdSessionLog {
   readonly persistedEventCount: SessionLogOffset
   /** Stored events plus deterministic in-memory closers for an interrupted final turn; nothing is written back. */
   readonly events: SessionEvent[]
+  /** Seq from which events are complete; older ones lost their content. 0 for a complete log. */
+  readonly historyStart: SessionLogOffset
 }
 
 /**
@@ -57,5 +59,6 @@ export async function readColdSessionLog(
     inheritedEventCount: handle.inheritedEventCount,
     persistedEventCount: SessionLogOffset(events.length),
     events: [...events, ...interruptedTurnClosers(events)],
+    historyStart: read.reduction?.historyStart ?? SessionLogOffset(0),
   }
 }

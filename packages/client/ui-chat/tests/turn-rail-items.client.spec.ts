@@ -45,6 +45,16 @@ describe('mergeTurnRailItems', () => {
     ])
   })
 
+  it('leaves out outline turns before the start of the available history, except a loaded one', () => {
+    const outline = [
+      { turn: 1, seq: 0, prompt: 'gone', response: 'gone' },
+      { turn: 2, seq: 8, prompt: 'cut inside', response: '' },
+      { turn: 3, seq: 16, prompt: 'later', response: '' },
+    ]
+    expect(mergeTurnRailItems([loadedItem(2)], outline, 12).map(item => item.turn)).toEqual([2, 3])
+    expect(mergeTurnRailItems([loadedItem(2)], outline).map(item => item.turn)).toEqual([1, 2, 3])
+  })
+
   it('passes loaded turns through when the outline is absent or lagging', () => {
     expect(mergeTurnRailItems([loadedItem(7)], undefined)).toEqual([
       { turn: 7, prompt: 'p7', response: 'r7', anchor: { kind: 'loaded', key: 'anchor-7' } },

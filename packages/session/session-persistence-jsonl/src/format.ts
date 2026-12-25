@@ -525,6 +525,42 @@ export class SessionLogScanner {
 }
 
 /**
+ * Read the header of one current log.
+ * @param headerRecord - the complete first record, including its newline.
+ * @returns the logical header.
+ */
+export function parseCurrentHeader(headerRecord: Buffer): SessionHeader {
+  return parseHeaderRecord(headerRecord).meta
+}
+
+/**
+ * Decode the event rows of one current log without retaining them. Each row passes the same admission and codec
+ * checks as in {@link SessionLogScanner}; relationships between rows are left to whoever decodes the result.
+ * @param headerLine - the header record without its newline.
+ * @param emit - receives each event in file order.
+ * @returns a function that decodes the next row and throws when it is invalid.
+ */
+export function createRowDecoder(headerLine: Buffer, emit: (event: SessionEvent) => void): (line: Buffer) => void {
+  let row = 0
+  const decoder = sessionFormatCatalog.createCurrentRowDecoder(
+    JSON.parse(headerLine.toString('utf8')), (event) => { emit(event as object as SessionEvent) },
+  )
+  return (line) => {
+    row += 1
+    try {
+      const decoded: unknown = JSON.parse(line.toString('utf8'))
+      assertV4RowAdmission(decoded, KNOWN_SESSION_EVENT_TYPES)
+      decoder.decodeRow(decoded)
+    } catch (error: unknown) {
+      if (error instanceof SessionFormatUnsupportedMigrationError) throw new SessionFormatUnsupportedError(error.message)
+      throw /* plain-error: The caller names the damaged file. */ new Error(
+        `corrupt session log: invalid committed event at line ${row}: ${String(error)}`, { cause: error },
+      )
+    }
+  }
+}
+
+/**
  * Parse a complete or torn JSONL buffer into its preserved event prefix. This
  * compatibility wrapper supplies the first record separately, then delegates
  * event rows to {@link SessionLogScanner}.

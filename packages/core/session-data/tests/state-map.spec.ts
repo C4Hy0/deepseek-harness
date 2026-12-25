@@ -154,7 +154,7 @@ describe('states over a reduced log', () => {
     ctx: Context, raw: string, reduction: Partial<SessionHistoryReduction> = {}, checkpoint: SessionStoredStateRows = {},
   ) {
     const complete = Array.from({ length: HISTORY }, (_, seq) => turnStart(seq))
-    const readCompleteHistory = vi.fn(() => complete)
+    const visitCompleteHistory = vi.fn((visit: (event: SessionEvent) => void) => { for (const event of complete) visit(event) })
     const data = provider(ctx).replayDecodedLog({
       header: buildSessionHeader(id(raw)),
       events: Array.from({ length: 5 }, (_, seq) =>
@@ -163,9 +163,9 @@ describe('states over a reduced log', () => {
       eventState: 'detached',
     }, {
       checkpoint,
-      reduction: { historyStart: SessionLogOffset(HISTORY), states: {}, foldableStates: [], readCompleteHistory, ...reduction },
+      reduction: { historyStart: SessionLogOffset(HISTORY), states: {}, foldableStates: [], visitCompleteHistory, ...reduction },
     })
-    return { data, readCompleteHistory }
+    return { data, visitCompleteHistory }
   }
   /** Sums turn numbers, so a fold over reduced turns gives another value. */
   const summing: SessionStateRegistration<string, number> = {
@@ -176,9 +176,9 @@ describe('states over a reduced log', () => {
   it('continue from the value the reduction carries', async () => {
     const ctx = await memoryContext()
     await ctx.sessionData.register(summing)
-    const { data, readCompleteHistory } = reducedData(ctx, 'carried', { states: { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 6 } } })
+    const { data, visitCompleteHistory } = reducedData(ctx, 'carried', { states: { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 6 } } })
     expect(data.getState('test/sum')).toMatchObject({ value: 15, meta: { seq: 4 } })
-    expect(readCompleteHistory).not.toHaveBeenCalled()
+    expect(visitCompleteHistory).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -188,17 +188,45 @@ describe('states over a reduced log', () => {
   ] as const)('fold the complete stored history when the carried value %s', async (_case, states) => {
     const ctx = await memoryContext()
     await ctx.sessionData.register(summing)
-    const { data, readCompleteHistory } = reducedData(ctx, 'uncarried', { states })
+    const { data, visitCompleteHistory } = reducedData(ctx, 'uncarried', { states })
     expect(data.getState('test/sum')?.value).toBe(15)
-    expect(readCompleteHistory).toHaveBeenCalledOnce()
+    expect(visitCompleteHistory).toHaveBeenCalledOnce()
   })
 
   it('fold the reduced events themselves when the reduction names the state as foldable', async () => {
     const ctx = await memoryContext()
     await ctx.sessionData.register(counting('test/count'))
-    const { data, readCompleteHistory } = reducedData(ctx, 'foldable', { foldableStates: ['test/count'] })
+    const { data, visitCompleteHistory } = reducedData(ctx, 'foldable', { foldableStates: ['test/count'] })
     expect(data.getState('test/count')?.value).toBe(5)
-    expect(readCompleteHistory).not.toHaveBeenCalled()
+    expect(visitCompleteHistory).not.toHaveBeenCalled()
+  })
+
+  it('read the complete stored history once for all states that need it', async () => {
+    const ctx = await memoryContext()
+    const failing = { ...summing, key: 'test/failing', apply: () => { throw new Error('cannot fold') } }
+    for (const state of [summing, { ...summing, key: 'test/other-sum' }, failing]) await ctx.sessionData.register(state)
+    const { data, visitCompleteHistory } = reducedData(ctx, 'shared-read')
+    expect(data.getState('test/sum')?.value).toBe(15)
+    expect(data.getState('test/other-sum')?.value).toBe(15)
+    expect(data.getState('test/failing')?.meta).toMatchObject({ seq: -1, error: true })
+    expect(visitCompleteHistory).toHaveBeenCalledOnce()
+  })
+
+  it('fold from events supplied one at a time to the same values and failures as from a log in memory', async () => {
+    const ctx = await memoryContext()
+    const late = { ...summing, key: 'test/late', apply: (sum: number, event: SessionEvent) => {
+      if (event.seq === 2) throw new Error('cannot fold')
+      return sum + 1
+    } }
+    for (const state of [summing, late, counting('test/count')]) await ctx.sessionData.register(state)
+    const data = replay(ctx, 'streamed', 5, {})
+    const fold = ctx.sessionData.createStateFold(data.header, data.inheritedEventCount)
+    expect(fold.snapshot()).toMatchObject({ asOfSeq: -1, states: { 'test/sum': 0 } })
+    for (const event of await data.readEvents()) fold.apply(event)
+    const { error: _error, ...expected } = data.getStates()
+    expect(fold.snapshot()).toEqual(expected)
+    const selected = ctx.sessionData.createStateFold(data.header, data.inheritedEventCount, ['test/count'])
+    expect(Object.keys(selected.snapshot().states)).toEqual(['test/count'])
   })
 
   it('report a storage failure as the failure of the state, not of the other states', async () => {
@@ -206,7 +234,7 @@ describe('states over a reduced log', () => {
     await ctx.sessionData.register(summing)
     await ctx.sessionData.register(counting('test/count'))
     const failure = new Error('storage is gone')
-    const { data } = reducedData(ctx, 'unreadable', { foldableStates: ['test/count'], readCompleteHistory: () => { throw failure } })
+    const { data } = reducedData(ctx, 'unreadable', { foldableStates: ['test/count'], visitCompleteHistory: () => { throw failure } })
     expect(data.getState('test/sum')).toMatchObject({ value: 0, meta: { seq: -1, error: true }, error: failure })
     expect(data.getState('test/count')?.value).toBe(5)
   })
@@ -217,7 +245,7 @@ describe('states over a reduced log', () => {
     const data = replay(ctx, 'live', 5, {})
     expect(data.getState('test/sum')?.value).toBe(15)
     data.substituteEvents?.([{ ...turnStart(0), data: { turn: 0 } } as SessionEvent], {
-      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], readCompleteHistory: () => [],
+      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {},
     })
     data.append([turnStart(5)])
     expect(data.getState('test/sum')?.value).toBe(21)

@@ -41,6 +41,8 @@ export class SavedCopies {
   private readonly producer: string
   /** Latest write or removal per Session, so that they take effect in call order. */
   private readonly pending = new Map<SessionId, Promise<void>>()
+  /** Access that the copy of each Session suits, as far as this process read or wrote it. */
+  private readonly access = new Map<SessionId, SessionAccess>()
 
   /**
    * @param directory - directory of the copies; created with the first one.
@@ -69,7 +71,9 @@ export class SavedCopies {
     const bytes = await decompress(file)
     const headEnd = bytes.indexOf(0x0A)
     const head = headSchema.parse(JSON.parse(bytes.toString('utf8', 0, headEnd)))
-    if (head.producer !== this.producer || head.id !== id || (access === 'write' && head.access !== 'write')) return undefined
+    if (head.producer !== this.producer || head.id !== id) return undefined
+    this.access.set(id, head.access)
+    if (access === 'write' && head.access !== 'write') return undefined
     const { historyStart, states, foldableStates } = head.reduction
     return {
       position: head.position,
@@ -95,7 +99,17 @@ export class SavedCopies {
       const head = `${JSON.stringify({ producer: this.producer, id, access, position: copy.position, reduction: copy.reduction })}\n`
       const bytes = await compress(Buffer.concat([Buffer.from(head), copy.rows]), { params: { [constants.ZSTD_c_checksumFlag]: 1 } })
       await writeFileAtomic(this.path(id), bytes, { mode: 0o600, dirMode: 0o700 })
+      this.access.set(id, access)
     })
+  }
+
+  /**
+   * Report what the copy of one Session is good for.
+   * @param id - Session to look up.
+   * @returns the most demanding access, or undefined when this process neither read nor wrote a copy.
+   */
+  suits(id: SessionId): SessionAccess | undefined {
+    return this.access.get(id)
   }
 
   /**
@@ -104,6 +118,7 @@ export class SavedCopies {
    * @returns resolution once no copy is left.
    */
   remove(id: SessionId): Promise<void> {
+    this.access.delete(id)
     return this.enqueue(id, () => rm(this.path(id), { force: true }))
   }
 

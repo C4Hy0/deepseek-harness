@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { scheduler } from 'node:timers/promises'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
-import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionLogReducer, SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath,
@@ -784,6 +784,27 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     } finally {
       await handle.close()
     }
+  })
+
+  it('refuses to migrate an older log above a reducer limit, and migrates it below', async () => {
+    const header = meta('released-v0-limited', '/work')
+    const sourcePath = historicalLogPath(root, header.cwd, header.id)
+    const source = Buffer.from(
+      `${JSON.stringify(releasedV0Header(header))}\n${migrationOneTurnLog().map(event => JSON.stringify(event)).join('\n')}\n`,
+    )
+    await mkdir(dirname(sourcePath), { recursive: true })
+    await writeFile(sourcePath, source)
+    const reducer = (bytes: number): SessionLogReducer => ({
+      limit: { bytes, advice: 'raise it' },
+      load: () => Promise.resolve(undefined), reduce: () => Promise.resolve(undefined),
+      reduceStreamed: () => Promise.reject(new Error('older logs are not streamed')), store: () => {}, discard: () => {},
+    })
+    const low = ctx.sessionPersistence.registerLogReducer(reducer(100))
+    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
+    expect(await readFile(sourcePath)).toEqual(source)
+    await low?.dispose()
+    ctx.sessionPersistence.registerLogReducer(reducer(1_000_000))
+    expect((await readAll(ctx.sessionPersistence, header.id)).events.length).toBeGreaterThan(0)
   })
 
   it('projects a released v0 header through stat and list without reading or mutating its body', async () => {

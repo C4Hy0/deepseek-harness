@@ -38,6 +38,68 @@ export interface ZstdFrameScan {
   tornStart?: number
 }
 
+/** Little-endian byte access that frame scanning needs; a `Buffer` has it, and so has a file read through a window. */
+export interface ZstdByteSource {
+  readonly length: number
+  readUInt8(offset: number): number
+  readUInt32LE(offset: number): number
+  readUIntLE(offset: number, byteLength: number): number
+}
+
+/**
+ * Find the end of one frame without decompressing its blocks.
+ * @param source - bytes that hold the frame.
+ * @param start - offset of the frame.
+ * @returns the exclusive end, or undefined when the source ends inside the frame.
+ * @throws when complete structure is invalid.
+ */
+export function zstdFrameEnd(source: ZstdByteSource, start: number): number | undefined {
+  let offset = start
+  if (source.length - offset < 4) return undefined
+  if (source.readUInt32LE(offset) !== ZSTD_MAGIC) {
+    throw new Error(`corrupt Zstandard session log: invalid frame magic at byte ${offset}`)
+  }
+  offset += 4
+
+  if (offset === source.length) return undefined
+  const descriptor = source.readUInt8(offset)
+  offset += 1
+  if ((descriptor & 0x18) !== 0) {
+    throw new Error(`corrupt Zstandard session log: reserved frame-header bit at byte ${offset - 1}`)
+  }
+
+  const contentSizeFlag = descriptor >>> 6
+  const singleSegment = (descriptor & 0x20) !== 0
+  const checksum = (descriptor & 0x04) !== 0
+  const dictionaryFlag = descriptor & 0x03
+  const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag
+  const contentSizeBytes = contentSizeFlag === 0
+    ? (singleSegment ? 1 : 0)
+    : 1 << contentSizeFlag
+  const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes
+  if (source.length - offset < remainingHeaderBytes) return undefined
+  offset += remainingHeaderBytes
+
+  for (;;) {
+    if (source.length - offset < 3) return undefined
+    const blockHeader = source.readUIntLE(offset, 3)
+    offset += 3
+    const lastBlock = (blockHeader & 1) !== 0
+    const blockType = (blockHeader >>> 1) & 0x03
+    const blockSize = blockHeader >>> 3
+    if (blockType === 0x03) {
+      throw new Error(`corrupt Zstandard session log: reserved block type at byte ${offset - 3}`)
+    }
+    const payloadBytes = blockType === 0x01 ? 1 : blockSize
+    if (source.length - offset < payloadBytes) return undefined
+    offset += payloadBytes
+    if (lastBlock) break
+  }
+
+  if (!checksum) return offset
+  return source.length - offset < 4 ? undefined : offset + 4
+}
+
 /**
  * Locate complete frames without decompressing their blocks. Invalid complete
  * structure rejects; EOF inside the final frame returns its start for repair.
@@ -47,59 +109,14 @@ export interface ZstdFrameScan {
  */
 export function scanZstdFrames(buffer: Buffer, maxFrames = Number.POSITIVE_INFINITY): ZstdFrameScan {
   const frames: ZstdFrameRange[] = []
-  let offset = 0
-
-  while (offset < buffer.length) {
-    const start = offset
-    if (buffer.length - offset < 4) return { frames, tornStart: start }
-    if (buffer.readUInt32LE(offset) !== ZSTD_MAGIC) {
-      throw new Error(`corrupt Zstandard session log: invalid frame magic at byte ${offset}`)
-    }
-    offset += 4
-
-    if (offset === buffer.length) return { frames, tornStart: start }
-    const descriptor = buffer.readUInt8(offset)
-    offset += 1
-    if ((descriptor & 0x18) !== 0) {
-      throw new Error(`corrupt Zstandard session log: reserved frame-header bit at byte ${offset - 1}`)
-    }
-
-    const contentSizeFlag = descriptor >>> 6
-    const singleSegment = (descriptor & 0x20) !== 0
-    const checksum = (descriptor & 0x04) !== 0
-    const dictionaryFlag = descriptor & 0x03
-    const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag
-    const contentSizeBytes = contentSizeFlag === 0
-      ? (singleSegment ? 1 : 0)
-      : 1 << contentSizeFlag
-    const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes
-    if (buffer.length - offset < remainingHeaderBytes) return { frames, tornStart: start }
-    offset += remainingHeaderBytes
-
-    for (;;) {
-      if (buffer.length - offset < 3) return { frames, tornStart: start }
-      const blockHeader = buffer.readUIntLE(offset, 3)
-      offset += 3
-      const lastBlock = (blockHeader & 1) !== 0
-      const blockType = (blockHeader >>> 1) & 0x03
-      const blockSize = blockHeader >>> 3
-      if (blockType === 0x03) {
-        throw new Error(`corrupt Zstandard session log: reserved block type at byte ${offset - 3}`)
-      }
-      const payloadBytes = blockType === 0x01 ? 1 : blockSize
-      if (buffer.length - offset < payloadBytes) return { frames, tornStart: start }
-      offset += payloadBytes
-      if (lastBlock) break
-    }
-
-    if (checksum) {
-      if (buffer.length - offset < 4) return { frames, tornStart: start }
-      offset += 4
-    }
-    frames.push({ start, end: offset })
-    if (frames.length === maxFrames) return { frames }
+  let start = 0
+  while (start < buffer.length) {
+    const end = zstdFrameEnd(buffer, start)
+    if (end === undefined) return { frames, tornStart: start }
+    frames.push({ start, end })
+    if (frames.length === maxFrames) break
+    start = end
   }
-
   return { frames }
 }
 
@@ -131,6 +148,13 @@ export interface ZstdFrameDecoder {
    * @returns one plaintext buffer per frame.
    */
   decode(source: Buffer, frames: readonly ZstdFrameRange[]): Generator<Buffer, void, void>
+  /**
+   * Decode and checksum one complete frame in bounded pieces. A decoder either
+   * runs {@link decode} once or decodes any number of frames this way.
+   * @param slices - bytes of the frame in order; each slice is consumed before the next one is requested.
+   * @returns plaintext pieces, each valid only until the iterator advances.
+   */
+  decodeSlices(slices: Iterable<Buffer>): Generator<Buffer, void, void>
   /** Release decoder-owned resources; repeated calls are harmless. */
   close(): void
 }

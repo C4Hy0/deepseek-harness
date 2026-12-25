@@ -1,17 +1,21 @@
 /** Log reduction in the JSONL backend: saved copies, complete views, revisions, and refused copies. */
-import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { appendFile, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { MessageId } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHistoryReduction } from '@deepseek-ai/dsh-session'
 import type { SavedReducedLog, SessionLogReducer, SessionLogReducerRegistration } from '@deepseek-ai/dsh-session-persistence'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { meta, oneTurnLog } from '../../session-persistence/tests/contract.ts'
 import * as JsonlPersistence from '../src/index.ts'
 import { logPath } from '../src/format.ts'
+import { scanZstdFrames } from '../src/zstd.ts'
 
 const header = meta('reduced', '/work')
 const complete = oneTurnLog()
@@ -50,8 +54,11 @@ async function backend(compression: 'none' | 'zstd'): Promise<Context> {
 /** A reducer without saved copies. */
 function reducer() {
   return {
+    limit: { bytes: 1024 * 1024, advice: 'raise the limit' },
     load: vi.fn<SessionLogReducer['load']>(() => Promise.resolve(undefined)),
     reduce: vi.fn<SessionLogReducer['reduce']>(({ events }) => Promise.resolve({ events: reduceTimes(events), reduction })),
+    reduceStreamed: vi.fn<SessionLogReducer['reduceStreamed']>(() => Promise.resolve(undefined)),
+    store: vi.fn<SessionLogReducer['store']>(),
     discard: vi.fn<SessionLogReducer['discard']>(),
   }
 }
@@ -60,6 +67,12 @@ function register(ctx: Context, plugin: SessionLogReducer): SessionLogReducerReg
   const registration = ctx.sessionPersistence.registerLogReducer(plugin)
   if (registration === undefined) throw new Error('the JSONL backend supports reduction')
   return registration
+}
+
+function completeHistory(reduction: SessionHistoryReduction | undefined): SessionEvent[] {
+  const events: SessionEvent[] = []
+  reduction?.visitCompleteHistory((event) => { events.push(event) })
+  return events
 }
 
 async function store(ctx: Context, events: readonly SessionEvent[] = complete): Promise<void> {
@@ -93,7 +106,7 @@ describe.each(['none', 'zstd'] as const)('a %s log with a registered reducer', (
     const read = await handle.read()
     expect(times(read.events)).toEqual([1000, 1001, 3, 4, 5, 6])
     expect(read.reduction?.historyStart).toBe(2)
-    expect(read.reduction?.readCompleteHistory()).toEqual(complete.slice(0, 2))
+    expect(completeHistory(read.reduction)).toEqual(complete.slice(0, 2))
     expect(plugin.reduce).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       position: { eventCount: 6, byteLength: (await readFile(path())).length, checksum: crc32(await readFile(path())) },
     }))
@@ -169,9 +182,185 @@ describe.each(['none', 'zstd'] as const)('a %s log with a registered reducer', (
     await store(ctx)
     const registration = register(ctx, reducer())
     const readable = registration.readable(header, { ...reduction, historyStart: SessionLogOffset(9) })
-    expect(() => readable.readCompleteHistory()).toThrow('stores 6 events, fewer than the 9 to read')
+    expect(() => completeHistory(readable)).toThrow('stores 6 events, fewer than the 9 to read')
     await rm(path())
-    expect(() => readable.readCompleteHistory()).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+    expect(() => completeHistory(readable)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+  })
+})
+
+describe.each(['none', 'zstd'] as const)('a %s log above the limit', (compression) => {
+  const TURNS = 400
+  /** More text than one slice of the file, so that rows and frames cross slice boundaries. */
+  const long: SessionEvent[] = Array.from({ length: TURNS }, (_, turn): SessionEvent[] => [
+    { type: 'turn/start', seq: SessionSeq(turn * 3), time: 1, data: { turn: turn + 1 } },
+    {
+      type: 'user/message', seq: SessionSeq(turn * 3 + 1), time: 2, surfaceOp: 'append',
+      data: {
+        role: 'user', id: brandString<MessageId>(`m${String(turn)}`), source: { kind: 'user' },
+        content: [{ type: 'text', text: `${String(turn)} ${randomBytes(3000).toString('base64')}` }],
+      },
+    },
+    { type: 'turn/end', seq: SessionSeq(turn * 3 + 2), time: 3, data: { turn: turn + 1, reason: { kind: 'completed' } } },
+  ]).flat()
+  const path = (): string => logPath(root, '/work', header.id, compression)
+  const withoutText = (event: SessionEvent): SessionEvent => event.type === 'user/message' && event.seq < 1000
+    ? { ...event, data: { ...event.data, content: [] } } : event
+  const longReduction = { historyStart: SessionLogOffset(1000), states: {}, foldableStates: [] }
+
+  async function storeLong(ctx: Context): Promise<void> {
+    await using handle = await ctx.sessionPersistence.create(header)
+    for (let start = 0; start < long.length; start += 100) await handle.append(long.slice(start, start + 100))
+  }
+
+  /** A reducer whose limit is below the stored log but above its reduced rows. */
+  function streaming(registered: { current?: SessionLogReducerRegistration }, bytes = 900_000) {
+    const plugin = { ...reducer(), limit: { bytes, advice: 'raise the limit' } }
+    plugin.reduceStreamed.mockImplementation(async (log) => {
+      const events: SessionEvent[] = []
+      await log.read((event) => {
+        expect(Object.isFrozen(event)).toBe(true)
+        events.push(withoutText(event))
+        return true
+      })
+      const rows = registered.current?.encodeRows(events) ?? Buffer.alloc(0)
+      return rows.length > bytes ? undefined : { rows, reduction: longReduction }
+    })
+    return plugin
+  }
+
+  it('is reduced row by row, stored as a copy, and opened through it without decoding it at once', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    const plugin = streaming(registered)
+    registered.current = register(ctx, plugin)
+    await using handle = await ctx.sessionPersistence.open(header.id, 'read')
+    const read = await handle.read()
+    expect(read.events).toEqual(long.map(withoutText))
+    expect(read.reduction?.historyStart).toBe(1000)
+    expect(completeHistory(read.reduction)).toEqual(long.slice(0, 1000))
+    expect(plugin.reduce).not.toHaveBeenCalled()
+    const bytes = await readFile(path())
+    expect(plugin.store).toHaveBeenCalledExactlyOnceWith(header.id, expect.objectContaining({
+      position: { eventCount: long.length, byteLength: bytes.length, checksum: crc32(bytes) },
+    }))
+    // The next reader reuses the result.
+    await using again = await ctx.sessionPersistence.open(header.id, 'read')
+    expect((await again.read()).events).toHaveLength(long.length)
+    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
+  })
+
+  it('serves a writer the reduced log and repairs a torn tail before it appends', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    await appendFile(path(), (await readFile(path())).subarray(0, 25))
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    registered.current = register(ctx, streaming(registered))
+    const next: SessionEvent = { type: 'turn/start', seq: SessionSeq(long.length), time: 4, data: { turn: TURNS + 1 } }
+    {
+      await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+      expect((await writer.read()).reduction?.historyStart).toBe(1000)
+      await writer.append([next])
+    }
+    await using plain = await (await backend(compression)).sessionPersistence.open(header.id, 'read')
+    expect((await plain.read()).events).toEqual([...long, next])
+  })
+
+  it('is refused when its reduced form exceeds the limit too, without a trace, and opens after the limit is gone', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    const before = await readFile(path())
+    const plugin = { ...reducer(), limit: { bytes: 10_000, advice: 'raise the limit' } }
+    const registration = register(ctx, plugin)
+    for (const access of ['read', 'write'] as const) {
+      await expect(ctx.sessionPersistence.open(header.id, access)).rejects.toMatchObject({
+        name: 'SessionLogTooLargeError', code: 'SESSION_LOG_TOO_LARGE', sessionId: header.id,
+        message: expect.stringMatching(/exceeds the memory limit .*; raise the limit$/u) as string,
+      })
+    }
+    expect(plugin.store).not.toHaveBeenCalled()
+    // The second open remembers the first; a changed file is read again.
+    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
+    const later = new Date(Date.now() + 5000)
+    await utimes(path(), later, later)
+    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
+    expect(plugin.reduceStreamed).toHaveBeenCalledTimes(2)
+    expect((await readFile(path())).equals(before)).toBe(true)
+    // An operation that needs the stored history itself is not limited.
+    await using full = await ctx.sessionPersistence.open(header.id, 'read', { complete: true })
+    expect((await full.read()).events).toHaveLength(long.length)
+    await registration.dispose()
+    await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+    expect((await writer.read()).events).toEqual(long)
+  })
+
+  it('is refused when one row alone exceeds the limit', async () => {
+    const ctx = await backend(compression)
+    const [start, message, end] = long
+    if (start === undefined || message?.type !== 'user/message' || end === undefined) throw new Error('the log starts with a turn')
+    await store(ctx, [start, { ...message, data: { ...message.data, content: [{ type: 'text', text: 'x'.repeat(2_500_000) }] } }, end])
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    registered.current = register(ctx, streaming(registered, 1_000_000))
+    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
+  })
+
+  it('is reduced again when more than the limit was appended after its copy', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    const plugin = streaming(registered)
+    registered.current = register(ctx, plugin)
+    await using handle = await ctx.sessionPersistence.create(meta('unrelated', '/work'))
+    expect(handle.access).toBe('write')
+    // The copy stands for the header alone.
+    const whole = await readFile(path())
+    const headerBytes = compression === 'none' ? whole.indexOf(0x0A) + 1 : scanZstdFrames(whole, 1).frames[0]?.end ?? 0
+    plugin.load.mockResolvedValue({
+      position: { eventCount: 0, byteLength: headerBytes, checksum: crc32(whole.subarray(0, headerBytes)) },
+      rows: Buffer.alloc(0), reduction: longReduction,
+    })
+    await using reader = await ctx.sessionPersistence.open(header.id, 'read')
+    expect((await reader.read()).events).toEqual(long.map(withoutText))
+    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
+    expect(plugin.discard).not.toHaveBeenCalled()
+  })
+
+  it('reports damage instead of a limit, and stops when the open is cancelled', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    registered.current = register(ctx, streaming(registered))
+    const abort = new AbortController()
+    const opening = ctx.sessionPersistence.open(header.id, 'read', { signal: abort.signal })
+    abort.abort(new Error('closed the tab'))
+    await expect(opening).rejects.toThrow('closed the tab')
+    const bytes = await readFile(path())
+    // Newlines inside a row leave rows that do not parse; inside a frame they break its checksum.
+    bytes.fill(0x0A, 500_000, 500_040)
+    await writeFile(path(), bytes)
+    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({
+      name: 'SessionPersistenceCorruptionError', message: expect.stringContaining(`raw log: ${path()}`) as string,
+    })
+  })
+
+  it('shares one decode at a time among Sessions opened together', async () => {
+    const ctx = await backend(compression)
+    await storeLong(ctx)
+    const other = meta('second', '/work')
+    await using handle = await ctx.sessionPersistence.create(other)
+    await handle.append(long)
+    const registered: { current?: SessionLogReducerRegistration } = {}
+    const plugin = streaming(registered)
+    let running = 0
+    const stream = plugin.reduceStreamed.getMockImplementation()
+    plugin.reduceStreamed.mockImplementation(async (log) => {
+      expect(++running).toBe(1)
+      try { return await stream?.(log) } finally { running -= 1 }
+    })
+    registered.current = register(ctx, plugin)
+    const opened = await Promise.all([header.id, other.id].map(id => ctx.sessionPersistence.open(id, 'read')))
+    for (const reader of opened) await reader.close()
+    expect(plugin.reduceStreamed).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -211,6 +400,17 @@ describe('a reducer registration', () => {
     register(ctx, plugin)
     await using handle = await ctx.sessionPersistence.open(header.id, 'read')
     expect((await handle.read()).reduction).toBeUndefined()
+  })
+
+  it('makes the limit part of the revision, so that a Session refused before is read again', async () => {
+    const ctx = await backend('zstd')
+    await store(ctx)
+    const first = register(ctx, reducer())
+    const revision = async (): Promise<unknown> => (await ctx.sessionPersistence.stat(header.id))?.revision
+    const before = await revision()
+    await first.dispose()
+    register(ctx, { ...reducer(), limit: { bytes: 5, advice: '' } })
+    expect(await revision()).not.toBe(before)
   })
 
   it('hears of deleted logs', async () => {

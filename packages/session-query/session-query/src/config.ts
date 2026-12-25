@@ -29,6 +29,8 @@ export interface Config {
 export type SessionQueryErrorCode =
   | 'SESSION_QUERY_ABORTED'
   | 'SESSION_QUERY_CORRUPT_SESSION'
+  /** The stored log is intact, but exceeds the memory limit of the registered log reducer. */
+  | 'SESSION_QUERY_LOG_TOO_LARGE'
   | 'SESSION_QUERY_EVENT_NOT_FOUND'
   | 'SESSION_QUERY_INDEX_FAILED'
   | 'SESSION_QUERY_INVALID_CONFIG'

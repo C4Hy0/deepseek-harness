@@ -27,6 +27,7 @@ export const EXPERIMENTAL_PACKAGE_NAME_EXCEPTIONS: Readonly<Record<string, strin
   'packages/experimental/forge-gitlab': '@deepseek-ai/dsh-forge-gitlab',
   'packages/experimental/session-auto-resume': '@deepseek-ai/dsh-session-auto-resume',
   'packages/experimental/sparse-session': '@deepseek-ai/dsh-sparse-session',
+  'packages/experimental/subagent-archive': '@deepseek-ai/dsh-subagent-archive',
   'packages/experimental/im': '@deepseek-ai/dsh-im',
   'packages/experimental/im-connector': '@deepseek-ai/dsh-im-connector',
   'packages/experimental/im-connector-lark': '@deepseek-ai/dsh-im-connector-lark',

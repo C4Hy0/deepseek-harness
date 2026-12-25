@@ -5016,28 +5016,18 @@ export type PythonEnvironment = 'workspace-dependencies' | 'user'
 
 ## `@deepseek-ai/dsh-sparse-session`
 
-- `inject`: `sessionData` · `sessions`
+- `inject`: `sessionData` · `sessionPersistence` · `sessions`
 - `source`: [`packages/experimental/sparse-session/src/index.ts`](../packages/experimental/sparse-session/src/index.ts)
 
 ```ts config-catalog
-/** Where payloads go, how much stays in memory, and when live Sessions are examined. */
-export interface Config extends OffloadLimits {
-  /** Milliseconds between the cause of a pass over a live Session and the pass. */
-  readonly delayMs: number
-}
-
-/** Where payloads go and how much stays in memory. */
-export interface OffloadLimits {
-  /** Directory for the private payload files; keep it off a memory-backed file system. */
+/** Where reduced copies are saved and when live Sessions are reduced. */
+export interface Config {
+  /** Directory for reduced copies that speed up opening; it never holds Session logs. */
   readonly directory: string
-  /** Latest events of every Session that stay in memory whether or not the context uses them. */
-  readonly recentEvents: number
-  /** Serialized payloads shorter than this stay in memory. */
-  readonly minPayloadBytes: number
-  /** Most serialized bytes of read-back payloads kept in memory per Session. */
-  readonly readCacheBytes: number
-  /** Serialized bytes written before the events they belong to are released. */
-  readonly writeBatchBytes: number
+  /** Milliseconds between the cause of a reduction and the reduction of a live Session. */
+  readonly delayMs: number
+  /** Milliseconds a complete log decoded for a reader stays in memory, for an Agent that starts from it. */
+  readonly completeLogReuseMs: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sparse-session -->
@@ -6954,6 +6944,7 @@ export interface Config {
 | `@deepseek-ai/dsh-shared-texture` | — | [`packages/shared-texture/shared-texture/src/index.ts`](../packages/shared-texture/shared-texture/src/index.ts) |
 | `@deepseek-ai/dsh-skill-badge` | `skills` | [`packages/experimental/skill-badge/src/index.ts`](../packages/experimental/skill-badge/src/index.ts) |
 | `@deepseek-ai/dsh-storage` | — | [`packages/storage/storage/src/index.ts`](../packages/storage/storage/src/index.ts) |
+| `@deepseek-ai/dsh-subagent-archive` | `sessions` · `sessionProjections` · `sessionController` · `subagents` | [`packages/experimental/subagent-archive/src/index.ts`](../packages/experimental/subagent-archive/src/index.ts) |
 | `@deepseek-ai/dsh-subprocess-local` | — | [`packages/subprocess/subprocess-local/src/index.ts`](../packages/subprocess/subprocess-local/src/index.ts) |
 | `@deepseek-ai/dsh-subprocess-ssh` | `ssh` | [`packages/ssh/subprocess-ssh/src/index.ts`](../packages/ssh/subprocess-ssh/src/index.ts) |
 | `@deepseek-ai/dsh-terminal` | — | [`packages/terminal/terminal/src/index.ts`](../packages/terminal/terminal/src/index.ts) |

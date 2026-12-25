@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Session allégée",
+    "description": "Réduit la mémoire utilisée par les longues sessions. Seuls les messages encore présents dans le contexte d’un agent restent en mémoire ; après la compaction d’une session ou d’un sous-agent, les événements plus anciens passent dans un fichier temporaire sur le disque et sont relus au besoin. Les sessions enregistrées ne sont pas modifiées. L’ouverture d’une très grande session prend un peu plus de temps.",
+    "detail": "docs/DETAIL.md"
+  }
+}

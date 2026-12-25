@@ -263,6 +263,7 @@ export class Session implements SessionInterface {
     this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     replaySurfaceEvents(data.snapshotEvents(), this.log, this.surfaceManager)
+    data.shareLog?.(this.log)
     this.firstLiveSeq = SessionLogOffset(this.log.length)
     this.header = data.header
     const inheritedEventCount = data.inheritedEventCount

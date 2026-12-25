@@ -459,6 +459,15 @@ abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<S
 abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
 
 /**
+ * Drop the decoded copy of one stored log that the backend may keep in
+ * memory to speed up a repeated read. Stored files, open handles, and
+ * revisions are unaffected; the next read decodes the log again. The base
+ * implementation, for a backend that keeps no such copy, does nothing.
+ * @param _id - the stored session whose decoded copy is dropped.
+ */
+releaseDecodedLog(_id: SessionId): void
+
+/**
  * Report the optional operations this backend supports.
  * @returns the backend's fixed capability set.
  */

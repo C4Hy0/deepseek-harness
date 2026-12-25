@@ -354,6 +354,34 @@ describe('open for reading', () => {
     await writable.close()
   })
 
+  it('announces read-opened data with its restored states and waits for every listener before returning it', async () => {
+    const header = buildSessionHeader(id('announced'))
+    const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: turn(0) }))
+    const { ctx, data } = await service({ open: () => Promise.resolve(handle) })
+    await data.register({ key: 'eventCount', init: () => 0, apply: (state: number) => state + 1, stateVersion: 1, stateSchema: z.number() })
+    ctx.provide('sessionProjectionCache', { checkpointRowsFor: () => ({ eventCount: { ver: 1, seq: SessionSeq(0), val: 10 } }) } as never)
+    const announced: unknown[] = []
+    ctx.on('session-data/opened', async (opened) => {
+      await Promise.resolve()
+      announced.push(opened, opened.getState('eventCount')?.value)
+    })
+    const opened = await data.open(id('announced'), { mode: 'read' })
+    expect(announced).toEqual([opened, 11])
+    expect(announced[0]).toBe(opened)
+    await (await data.open(id('announced'), { mode: 'write' })).close()
+    expect(announced).toHaveLength(2)
+  })
+
+  it('returns the opened data and logs the failure when a listener fails', async () => {
+    const header = buildSessionHeader(id('listener-failure'))
+    const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: turn(0) }))
+    const { ctx, data } = await service({ open: () => Promise.resolve(handle) })
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    ctx.on('session-data/opened', () => Promise.reject(new Error('observer failed')))
+    expect((await data.open(id('listener-failure'), { mode: 'read' })).seq).toBe(2)
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('session "listener-failure": session-data/opened listener failed'))
+  })
+
   it('leaves keys without a row to fold on their first read, also without a cache record', async () => {
     const header = buildSessionHeader(id('cold-settled'))
     const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: [...turn(0), ...turn(2)] }))

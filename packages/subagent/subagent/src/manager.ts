@@ -31,17 +31,17 @@ import {
 import { installSubagentArchiveAdmission } from './archive-admission.ts'
 import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor.ts'
 import type { SubagentDescriptorData } from './descriptor.ts'
-import { catalogNames, establishCatalogChild, establishExternalCatalogChild } from './catalog.ts'
+import { catalogNames, establishCatalogChild, establishExternalCatalogChild, listedSubagents } from './catalog.ts'
 import { SubagentError } from './error.ts'
 import { requireInitialModel, restorationOptions } from './model-selection.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import { ROOT_AGENT_NAME, SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
 import type { SiblingNameReservation } from './names.ts'
-import type { SubagentCatalogEntry, SubagentIdentityProjection } from './projection-types.ts'
+import type { SubagentCatalogEntry, SubagentCatalogPresentation, SubagentIdentityProjection } from './projection-types.ts'
 import type { SubagentRunId } from './types.ts'
 import type {
   SubagentInterruptAuthority, SubagentCapacity, SubagentProvider,
-  SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
+  SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentNameRecorder, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
 } from './types.ts'
 import type { SubagentDelivery } from './control-types.ts'
@@ -66,6 +66,10 @@ interface SubagentHost {
   identityOf(session: Session): SubagentIdentityProjection | undefined
   /** Read a live Session's direct-child catalog through the service-owned projection. */
   catalogOf(session: Session): readonly SubagentCatalogEntry[]
+  /** Current archived children and shown names of one parent; undefined without a plugin that records them. */
+  presentationOf(session: Session): SubagentCatalogPresentation | undefined
+  /** Current recorder of shown names; names of archived children are reused only while one is registered. */
+  nameRecorder(): SubagentNameRecorder | undefined
   /** Publish lifecycle events through the owning service's scoped dispatcher. */
   readonly emitLifecycle: LifecycleEmitter
 }
@@ -332,7 +336,7 @@ export class SubagentManager {
     this.assertAdmitting(parent)
     const ancestry = this.ancestryForChild(parent)
     const reservation = this.reserveName(parent, spec.name)
-    const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.name)
+    const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.shownName)
     try {
       return await this.startLocalNamed(spec, currentProvider, ancestry, reservation, path)
     } finally {
@@ -434,7 +438,9 @@ export class SubagentManager {
           ancestry.root,
           () => {
             this.assertAdmitting(parent)
-            establishCatalogChild(parent.session, childHeader, descriptor, reservation.name)
+            this.catalogNamed(parent.session, childHeader.id, reservation, () => {
+              establishCatalogChild(parent.session, childHeader, descriptor, reservation.name)
+            })
           },
         )
       })
@@ -460,7 +466,7 @@ export class SubagentManager {
     }
     // Only parent-delivered external runs enter the catalog, so only they hold a name.
     const reservation = delivery === 'parent' ? this.reserveName(parent, requestedName) : undefined
-    const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation?.name)
+    const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation?.shownName)
     try {
       return await this.startExternalNamed(spec, start, ancestry, reservation, path)
     } finally {
@@ -496,7 +502,10 @@ export class SubagentManager {
         this.assertAdmitting(parent)
         signal.throwIfAborted()
         if (reservation !== undefined) {
-          establishExternalCatalogChild(parent.session, activation.childId, spec.label, reservation.name)
+          const { childId } = activation
+          this.catalogNamed(parent.session, childId, reservation, () => {
+            establishExternalCatalogChild(parent.session, childId, spec.label, reservation.name)
+          })
         }
         this.accept(activation)
         return this.receipt(activation)
@@ -552,7 +561,59 @@ export class SubagentManager {
 
   /** Claim a sibling name against the creator's committed catalog and in-flight siblings. */
   private reserveName(parent: Agent, requested: string | undefined): SiblingNameReservation {
-    return this.names.reserve(parent, catalogNames(this.host.catalogOf(parent.session)), requested)
+    const { committed, shown } = this.siblingNames(parent.session)
+    // Without a recorder a shown name could not be stored beside the catalog name.
+    return this.names.reserve(parent, committed, requested, this.host.nameRecorder() === undefined ? committed : shown)
+  }
+
+  /** Names in a parent's stored catalog, and the names its listed children are shown under. */
+  private siblingNames(parent: Session): { committed: ReadonlySet<string>; shown: ReadonlySet<string> } {
+    const entries = this.host.catalogOf(parent)
+    return { committed: catalogNames(entries), shown: catalogNames(listedSubagents(entries, this.host.presentationOf(parent))) }
+  }
+
+  /** Commit a child's catalog fact, then the name it is shown under when that differs from the stored one. */
+  private catalogNamed(parent: Session, childId: SessionId, { name, shownName }: SiblingNameReservation, commit: () => void): void {
+    const record = this.host.nameRecorder()
+    if (shownName !== name && record === undefined) {
+      throw new SubagentError(
+        `agent name ${JSON.stringify(shownName)} belongs to an archived subagent and can no longer be reused; choose another name`,
+        'DUPLICATE_AGENT_NAME',
+      )
+    }
+    commit()
+    if (shownName !== name) record?.(parent, childId, shownName)
+  }
+
+  /**
+   * Choose the name an archived child is shown under once it is listed again.
+   * @param parent - live Session whose catalog holds the child.
+   * @param childId - archived child.
+   * @returns the name, or undefined when the child has none.
+   */
+  restoredName(parent: Session, childId: SessionId): string | undefined {
+    const entry = this.host.catalogOf(parent).find(({ id }) => id === childId)
+    if (entry === undefined || !('name' in entry)) return undefined
+    const { committed, shown } = this.siblingNames(parent)
+    const name = this.host.presentationOf(parent)?.names[childId] ?? entry.name
+    return this.names.restored(this.ctx.agents.get(parent.id), name, committed, shown)
+  }
+
+  /**
+   * Run an operation while a child cannot start, resume, or receive a message.
+   * @param childId - child without running work.
+   * @param operation - operation to run.
+   * @returns the operation's result.
+   * @throws {@link SubagentError} `SUBAGENT_ACTIVE` when the child or one of its descendants is live.
+   */
+  whileInactive<T>(childId: SessionId, operation: () => T | Promise<T>): Promise<T> {
+    return this.locks.run(childId, async () => {
+      for (const activation of this.resident.values()) {
+        if (activation.childId !== childId && !activation.ancestors.includes(childId)) continue
+        throw new SubagentError(`subagent "${childId}" or a subagent it created is still active`, 'SUBAGENT_ACTIVE')
+      }
+      return operation()
+    })
   }
 
   /** Path of an exact live tree member: `''` for the root, undefined for unnamed history. */
@@ -625,8 +686,12 @@ export class SubagentManager {
       if (entry === undefined) {
         throw new SubagentError('subagent is absent from its creator catalog', 'UNAUTHORIZED')
       }
+      const [listed] = listedSubagents([entry], parent.projections?.values.subagentCatalogPresentation)
+      if (listed === undefined) {
+        throw new SubagentError(`subagent "${header.id}" is archived; the user can restore it, or start a new subagent instead`, 'NOT_RESUMABLE')
+      }
       ancestors.unshift(parentId)
-      names.unshift('name' in entry ? entry.name : undefined)
+      names.unshift('name' in listed ? listed.name : undefined)
       if (parentId === root?.id) return { root, ancestors, path: pathFromRoot() }
       ;({ header, projections, inheritedEventCount } = parent)
     }

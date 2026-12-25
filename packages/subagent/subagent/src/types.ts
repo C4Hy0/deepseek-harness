@@ -10,7 +10,7 @@
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Current concurrency capacity of one subagent tree; observing it reserves no slots. */
 export interface SubagentCapacity {
@@ -71,6 +71,14 @@ export interface SubagentActivation {
   /** Stop and release only this activation; rejects on teardown failure. */
   dispose(): Promise<void>
 }
+
+/**
+ * Stores the name a new child is shown under on its parent, right after the parent's catalog fact.
+ * @param parent - live Session whose catalog holds the child.
+ * @param childId - the new child.
+ * @param name - shown name, which differs from the name in the catalog.
+ */
+export type SubagentNameRecorder = (parent: Session, childId: SessionId, name: string) => void
 
 /** Model-facing names of one live tree member and its direct creator. */
 export interface SubagentMemberNames {

@@ -52,10 +52,14 @@ function mount(itemId: string) {
   const store = createSnapshotStore(TREE)
   const openChildAside = vi.fn()
   const dismissOverlay = vi.fn()
-  const props = { sessionId: ROOT, itemId, status: 'running', dismissOverlay, useSessions: bindSnapshotSelector(store), openChildAside, t } as
-    Pick<SubagentRowActionsProps, 'sessionId' | 'itemId' | 'status' | 'dismissOverlay' | 'useSessions' | 'openChildAside' | 't'>
+  const renderSlot = vi.fn(() => null)
+  const props = {
+    sessionId: ROOT, itemId, status: 'running', dismissOverlay, useSessions: bindSnapshotSelector(store), openChildAside, renderSlot, t,
+  } as Pick<
+    SubagentRowActionsProps, 'sessionId' | 'itemId' | 'status' | 'dismissOverlay' | 'useSessions' | 'openChildAside' | 'renderSlot' | 't'
+  >
   const view = render(<SubagentRowActions {...props as SubagentRowActionsProps} />)
-  return { view, store, openChildAside, dismissOverlay }
+  return { view, store, openChildAside, dismissOverlay, renderSlot }
 }
 
 describe('SubagentRowActions', () => {
@@ -67,6 +71,31 @@ describe('SubagentRowActions', () => {
     cleanup()
     mount('worker')
     expect(screen.getByRole('button', { name: 'Open Scan the files in sidebar' })).not.toBeNull()
+  })
+
+  it('gives other plugins the subagent of every listed row, external tasks included', () => {
+    const { renderSlot } = mount('external')
+    expect(renderSlot).toHaveBeenCalledWith('conversation.session.panel.subagent.actions', {
+      parentSessionId: ROOT, childSessionId: sid('external'), label: 'ci', running: true,
+    })
+    expect(mount('missing').renderSlot).not.toHaveBeenCalled()
+  })
+
+  it('drops an archived row and shows a reused name', () => {
+    const { view, store } = mount('worker')
+    const present = (presentation: { archived: SessionId[]; names: Record<string, string> }): void => {
+      act(() => {
+        const state = store.getSnapshot()
+        const root = state.projectionsBySession[ROOT]!
+        store.set({ ...state, projectionsBySession: {
+          ...state.projectionsBySession, [ROOT]: { ...root, values: { ...root.values, subagentCatalogPresentation: presentation } },
+        } })
+      })
+    }
+    present({ archived: [], names: { worker: 'shown', titled: 'ignored' } })
+    expect(screen.getByRole('button', { name: 'Open Scan the files in sidebar' })).not.toBeNull()
+    present({ archived: [sid('worker')], names: {} })
+    expect(view.container.childElementCount).toBe(0)
   })
 
   it('offers nothing for an external task or a Session no held catalog lists', () => {

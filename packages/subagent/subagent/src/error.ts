@@ -77,6 +77,8 @@ export type SubagentErrorCode =
   | 'INVALID_AGENT_NAME'
   /** A requested agent name is already used by a sibling. */
   | 'DUPLICATE_AGENT_NAME'
+  /** The operation requires a child without running work of its own or of its descendants. */
+  | 'SUBAGENT_ACTIVE'
   /** An agent path names no member of the tree. */
   | 'AGENT_NAME_NOT_FOUND'
   /** Listing children needs the session-query service. */

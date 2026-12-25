@@ -2,6 +2,7 @@ import { listChildren } from '../src/list-children.ts'
 import { subagentCatalogProjectionDefinition } from '../src/catalog.ts'
 import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,7 +18,7 @@ import { generationLogPath } from '../../../session/session-persistence-jsonl/sr
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
-import type { SubagentCatalogEntry } from '@deepseek-ai/dsh-subagent'
+import type { SubagentCatalogEntry, SubagentCatalogPresentation } from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
@@ -158,9 +159,35 @@ describe('direct-child catalog reader', () => {
     const open = vi.spyOn(ctx.sessionPersistence, 'open')
     const observe = vi.spyOn(ctx.sessionQuery, 'observeSession')
     expect(await listChildren(ctx, id)).toEqual(members)
-    expect(cached).toHaveBeenCalledWith(expect.objectContaining({ id }), ['subagentCatalog'])
+    expect(cached).toHaveBeenCalledWith(expect.objectContaining({ id }), ['subagentCatalog', 'subagentCatalogPresentation'])
     expect(open).not.toHaveBeenCalled()
     expect(observe).not.toHaveBeenCalled()
+  })
+
+  it('reads the log when a cache predates the registered presentation, and applies a cached one', async () => {
+    const { ctx } = await setup([])
+    const id = await storedParent(ctx, 'presented-parent', [{
+      type: 'subagent/catalog', seq: SessionSeq(0), time: 1,
+      data: {
+        version: 3, childId: brandString<SessionId>('stored-child'), childCreatedAt: 3, mode: 'continuable', label: 'stored', name: 'worker',
+      },
+    }])
+    await ctx.sessionProjections.register({
+      key: 'subagentCatalogPresentation', stateVersion: 1, stateSchema: z.any(),
+      init: () => ({ archived: [], names: { 'stored-child': 'shown' } }), apply: (state: SubagentCatalogPresentation) => state,
+      wire: { viewSchema: z.any(), view: (state: SubagentCatalogPresentation) => state },
+    })
+    const cached = vi.spyOn(ctx.sessionProjections, 'getProjectionsFromCache')
+      .mockReturnValueOnce({ asOfSeq: 0, values: { subagentCatalog: [] }, meta: {} })
+    expect(await listChildren(ctx, id)).toMatchObject([{ id: 'stored-child', name: 'shown' }])
+    cached.mockReturnValueOnce({
+      asOfSeq: 0, meta: {},
+      values: {
+        subagentCatalog: [child('kept'), child('gone')],
+        subagentCatalogPresentation: { archived: [brandString<SessionId>('gone')], names: {} },
+      },
+    })
+    expect(await listChildren(ctx, id)).toEqual([child('kept')])
   })
 
   it('uses a parent that attaches during the stored header read', async () => {

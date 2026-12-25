@@ -1,12 +1,35 @@
-/** Row-end control of a subagent row in the Session panel: open the subagent in the right Sidebar. */
+/** Row-end controls of a subagent row in the Session panel: those of other plugins, then opening it in the right Sidebar. */
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { IconChevronRightOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
-import { describeCatalogEntry } from './SubagentCatalog.tsx'
+import { describeCatalogEntry, listedEntries } from './SubagentCatalog.tsx'
 import type { NS } from './locales.ts'
+
+/** Owner props passed to `conversation.session.panel.subagent.actions` entries. */
+export interface SubagentRowActionOwnerProps {
+  /** Session whose catalog lists the subagent. */
+  readonly parentSessionId: SessionId
+  readonly childSessionId: SessionId
+  /** The row's name for the subagent. */
+  readonly label: string
+  /** Whether the subagent is working. */
+  readonly running: boolean
+}
+
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
+  interface SlotMap {
+    /** Further 14px controls of one subagent row in the Session panel, before the built-in one; external tasks included. */
+    'conversation.session.panel.subagent.actions': {
+      kind: 'list'
+      scope: 'session'
+      inline: true
+      owner: SubagentRowActionOwnerProps
+    }
+  }
+}
 
 /** Business face of the subagent row's controls. */
 export type SubagentRowActionsInjected = {
@@ -20,12 +43,13 @@ export type SubagentRowActionsInjected = {
 /** Full props of the subagent row's controls. */
 export type SubagentRowActionsProps =
   PropsRuntime<'conversation.session.panel.activity.item.actions'>
+  & PropsRenderSlots<'conversation.session.panel.subagent.actions'>
   & InjectFace<SubagentRowActionsInjected>
   & PropsLocale<typeof NS>
 
-/** Where a subagent row opens, and the row's name for it. */
+/** The subagent of a row, and the row's name for it. */
 interface RowTarget {
-  readonly address: SubagentAddress
+  readonly address: Omit<SubagentAddress, 'mode'> & { readonly mode: SubagentAddress['mode'] | 'external' }
   readonly label: string
 }
 
@@ -36,9 +60,8 @@ interface RowTarget {
  */
 function rowTarget(state: SessionListState, itemId: string, t: TranslateNS<typeof NS>): RowTarget | undefined {
   for (const [parentId, snapshot] of Object.entries(state.projectionsBySession)) {
-    const entry = snapshot.values.subagentCatalog?.find(candidate => candidate.id === itemId)
+    const entry = listedEntries(snapshot.values)?.find(candidate => candidate.id === itemId)
     if (entry === undefined) continue
-    if (entry.mode === 'external') return undefined
     return {
       address: { parentSessionId: parentId as SessionId, childSessionId: entry.id, mode: entry.mode },
       label: describeCatalogEntry(entry, state.byId[entry.id], t).primaryLabel,
@@ -56,28 +79,38 @@ function sameTarget(left: RowTarget | undefined, right: RowTarget | undefined): 
 }
 
 /**
- * Offer to open a subagent row's Session in the right Sidebar, then close the
- * panel's overlay. An external task's row has no Session to open and shows no
- * control.
- * @param props - the row's item id, the Session list, the open callback, and copy.
- * @returns the control, or null for a row without a local Session.
+ * Render the controls other plugins add to a subagent row, and offer to open
+ * the subagent's Session in the right Sidebar, which closes the panel's
+ * overlay. An external task's row has no Session to open.
+ * @param props - the row's item id and status, the Session list, the open callback, the child slot, and copy.
+ * @returns the controls, or null for a row whose subagent no held catalog lists.
  */
-export function SubagentRowActions({ itemId, dismissOverlay, useSessions, openChildAside, t }: SubagentRowActionsProps) {
+export function SubagentRowActions({
+  itemId, status, dismissOverlay, useSessions, openChildAside, renderSlot, t,
+}: SubagentRowActionsProps) {
   const target = useSessions(state => rowTarget(state, itemId, t), sameTarget)
   if (target === undefined) return null
+  const { label, address: { mode, parentSessionId, childSessionId } } = target
   return (
-    <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
-      <button
-        type="button"
-        aria-label={t('open.sidebar.aria', { label: target.label })}
-        data-subagent-open-aside=""
-        onClick={() => {
-          openChildAside(target.address)
-          dismissOverlay()
-        }}
-      >
-        <IconChevronRightOutlineRegular size={14} />
-      </button>
-    </Tooltip>
+    <>
+      {renderSlot('conversation.session.panel.subagent.actions', {
+        parentSessionId, childSessionId, label, running: status === 'running',
+      })}
+      {mode !== 'external' && (
+        <Tooltip label={t('open.sidebar')} delayMs={500} side="bottom" align="end" portal>
+          <button
+            type="button"
+            aria-label={t('open.sidebar.aria', { label })}
+            data-subagent-open-aside=""
+            onClick={() => {
+              openChildAside({ parentSessionId, childSessionId, mode })
+              dismissOverlay()
+            }}
+          >
+            <IconChevronRightOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      )}
+    </>
   )
 }

@@ -1,0 +1,34 @@
+# Bilingual-pair consistency record for 2026-12-25-subagent-catalog-archive.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/proposed/feature/2026-12-25-subagent-catalog-archive.md
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog:
+  en: 7ffd6c5e6a69c6c5
+  zh: 33f8e9f1a4d46e6e
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/problem:
+  en: 06ecc83565c645c9
+  zh: 7df897ab2e0143db
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/proposal:
+  en: 24de559c18f05256
+  zh: 8c075846056f6cac
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/proposal/what-the-record-changes:
+  en: b27f5c04ccf0a45a
+  zh: 9e66a171658c78bb
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/proposal/names-stay-reserved:
+  en: 42c34d5fea3a5819
+  zh: f6288b7b6113258d
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/proposal/which-subagents-can-be-archived:
+  en: b09c470ecc7ef91d
+  zh: 13df2e2e2cb2bed6
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/proposal/required-changes-to-release-packages:
+  en: a4f074a01cc832f8
+  zh: 2dd153266b8c5175
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/alternatives-considered:
+  en: 452dc0c56b9633ea
+  zh: 0adb6d92abd06ca0
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/acceptance-criteria:
+  en: c4a84634d9968426
+  zh: a4a95f602748bdf2
+/agent-note-archive-unused-subagents-from-their-parent-s-catalog/risks:
+  en: a17bb0f5b7db8db4
+  zh: 23817f0889a3d88f

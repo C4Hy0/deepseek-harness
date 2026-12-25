@@ -31,15 +31,18 @@ export function buildSessionEventRecords(
  * Build first-party semantic documents for one complete raw event log.
  * @param sessionId - session that owns the log.
  * @param events - complete contiguous raw event log.
+ * @param historyStart - seq before which events lost their content; they yield no document.
  * @returns searchable documents in ascending seq order; structural events are omitted.
  */
 export function buildSessionEventSearchDocuments(
   sessionId: SessionId,
   events: readonly SessionEvent[],
+  historyStart = 0,
 ): SessionEventSearchDocument[] {
   const surfaceBySeq = classifySurface(events)
   const documents: SessionEventSearchDocument[] = []
   for (const event of events) {
+    if (event.seq < historyStart) continue
     const text = extractSessionEventText(event)
     if (text.length === 0) continue
     documents.push({

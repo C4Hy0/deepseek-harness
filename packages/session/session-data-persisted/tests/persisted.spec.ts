@@ -354,32 +354,60 @@ describe('open for reading', () => {
     await writable.close()
   })
 
-  it('announces read-opened data with its restored states and waits for every listener before returning it', async () => {
-    const header = buildSessionHeader(id('announced'))
-    const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: turn(0) }))
-    const { ctx, data } = await service({ open: () => Promise.resolve(handle) })
-    await data.register({ key: 'eventCount', init: () => 0, apply: (state: number) => state + 1, stateVersion: 1, stateSchema: z.number() })
-    ctx.provide('sessionProjectionCache', { checkpointRowsFor: () => ({ eventCount: { ver: 1, seq: SessionSeq(0), val: 10 } }) } as never)
-    const announced: unknown[] = []
-    ctx.on('session-data/opened', async (opened) => {
-      await Promise.resolve()
-      announced.push(opened, opened.getState('eventCount')?.value)
-    })
-    const opened = await data.open(id('announced'), { mode: 'read' })
-    expect(announced).toEqual([opened, 11])
-    expect(announced[0]).toBe(opened)
-    await (await data.open(id('announced'), { mode: 'write' })).close()
-    expect(announced).toHaveLength(2)
-  })
+  describe('a log whose older events lost their content', () => {
+    const complete = [...turn(0), ...turn(2)]
+    const reduction = { historyStart: SessionLogOffset(2), states: {}, foldableStates: [], readCompleteHistory: () => complete.slice(0, 2) }
+    /** A backend whose ordinary handles serve reduced turns and whose `complete` handles serve the stored ones. */
+    async function reducedBackend(raw: string) {
+      const header = buildSessionHeader(id(raw))
+      const reduced = complete.map(event => event.seq === 1 ? { ...event, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } } as SessionEvent : event)
+      const open = vi.fn((_id: SessionId, _access: string, options: { complete?: boolean }) => Promise.resolve(options.complete === true
+        ? stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: structuredClone(complete).slice(0, 2) }))
+        : stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: structuredClone(reduced), reduction }))))
+      const create = vi.fn((childHeader: SessionHeader) => Promise.resolve(stubHandle(childHeader, () => Promise.reject(new Error('unread')), 4)))
+      return { ...await service({ open, create }), open, create }
+    }
 
-  it('returns the opened data and logs the failure when a listener fails', async () => {
-    const header = buildSessionHeader(id('listener-failure'))
-    const handle = stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: turn(0) }))
-    const { ctx, data } = await service({ open: () => Promise.resolve(handle) })
-    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    ctx.on('session-data/opened', () => Promise.reject(new Error('observer failed')))
-    expect((await data.open(id('listener-failure'), { mode: 'read' })).seq).toBe(2)
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('session "listener-failure": session-data/opened listener failed'))
+    it.each(['read', 'write'] as const)('keeps the reduction on data opened for %s', async (mode) => {
+      const { data } = await reducedBackend('kept')
+      const opened = await data.open(id('kept'), { mode: mode as 'read' })
+      expect(opened.reduction).toBe(reduction)
+      expect((await opened.readEvents())[1]?.data).toMatchObject({ reason: { kind: 'aborted' } })
+    })
+
+    it('restores the complete events once and tells consumers to read them again', async () => {
+      const { ctx, data, open } = await reducedBackend('restored')
+      const changed: unknown[] = []
+      ctx.on('session-data/history-changed', (changedId) => { changed.push(changedId) })
+      const opened = await data.open(id('restored'), { mode: 'read' })
+      await Promise.all([opened.restoreHistory?.(), opened.restoreHistory?.()])
+      await opened.restoreHistory?.()
+      expect(open).toHaveBeenCalledTimes(2)
+      expect(open.mock.lastCall?.[2]).toEqual({ complete: true })
+      expect(opened.reduction).toBeUndefined()
+      expect(await opened.readEvents()).toEqual(complete)
+      expect(changed).toEqual(['restored'])
+    })
+
+    it('keeps the reduction when storage cannot be read, and a newer reduction when one arrived meanwhile', async () => {
+      const { data, open } = await reducedBackend('unreadable')
+      const opened = await data.open(id('unreadable'), { mode: 'read' })
+      open.mockRejectedValueOnce(new Error('storage is gone'))
+      await expect(opened.restoreHistory?.()).rejects.toThrow('storage is gone')
+      expect(opened.reduction).toBe(reduction)
+      const newer = { ...reduction }
+      const restoring = opened.restoreHistory?.()
+      opened.substituteEvents?.([], newer)
+      await restoring
+      expect(opened.reduction).toBe(newer)
+    })
+
+    it('forks from the complete stored events', async () => {
+      const { data } = await reducedBackend('forked')
+      const opened = await data.open(id('forked'), { mode: 'read' })
+      const child = await opened.fork(id('forked-child'), { at: SessionSeq(3) })
+      expect((await child.readEvents()).slice(0, 4)).toEqual(complete)
+    })
   })
 
   it('leaves keys without a row to fold on their first read, also without a cache record', async () => {

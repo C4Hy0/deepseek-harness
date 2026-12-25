@@ -5,10 +5,11 @@
  */
 
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { CheckSessionLogResult, SessionId } from '@deepseek-ai/dsh-session'
+import type { CheckSessionLogResult, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
 import { buildForkCreation, ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
-import type { SessionData, SessionDataService, SessionForkOptions } from '@deepseek-ai/dsh-session-data'
+import type { SessionData, SessionForkOptions } from '@deepseek-ai/dsh-session-data'
 import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
+import type { PersistedSessionDataService } from './index.ts'
 
 /**
  * Persisted data holding all persisted-data behavior: the bound creating
@@ -25,9 +26,11 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
   /** Events read from storage, excluding in-memory interrupted-turn closers; only data opened for reading has it. */
   readonly persistedEventCount?: SessionLogOffset
   private readonly handle: SessionHandle | undefined
+  private readonly persistence: PersistedSessionDataService
   private storedCount: number
   private queue: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
+  private restoring: Promise<void> | undefined
 
   /**
    * @param log - validated log; the data takes ownership of `log.events`.
@@ -35,17 +38,20 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
    * @param options.handle - owned write handle, released by {@link close}; omitted without a persistence backend or for reading.
    * @param options.storedCount - number of leading events the handle already stores.
    * @param options.persistedEventCount - events read from storage, excluding in-memory interrupted-turn closers; read opens always pass it.
+   * @param options.reduction - facts about the content the opened log lacks; omitted for a complete log.
    */
   constructor(
     log: CheckSessionLogResult,
-    service: SessionDataService,
+    service: PersistedSessionDataService,
     options: {
       readonly handle?: SessionHandle
       readonly storedCount?: number
       readonly persistedEventCount?: SessionLogOffset
+      readonly reduction?: SessionHistoryReduction | undefined
     } = {},
   ) {
-    super(log, service)
+    super(log, service, options.reduction)
+    this.persistence = service
     this.handle = options.handle
     this.storedCount = options.storedCount ?? 0
     if (options.persistedEventCount !== undefined) this.persistedEventCount = options.persistedEventCount
@@ -82,8 +88,25 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
    * @throws `HarnessError` with code `SESSION_DATA_SERVICE_UNAVAILABLE` when the bound service has expired; nothing is stored then.
    */
   override async fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData> {
-    const { header, options: creation } = buildForkCreation(this, childId, options)
+    // The child's log continues the stored history, so it needs the content this data no longer holds.
+    const complete = this.reduction === undefined
+      ? [] : await this.persistence.readCompleteEvents(this.header.id, this.reduction.historyStart, options.signal)
+    const { header, options: creation } = buildForkCreation(this, childId, options, complete)
     return await this.service.create(header, creation)
+  }
+
+  override restoreHistory(): Promise<void> {
+    return this.restoring ??= this.readHistoryAgain().finally(() => { this.restoring = undefined })
+  }
+
+  private async readHistoryAgain(): Promise<void> {
+    const { reduction } = this
+    if (reduction === undefined) return
+    const complete = await this.persistence.readCompleteEvents(this.header.id, reduction.historyStart)
+    // A reduction that replaced this one meanwhile owns the events now.
+    if (this.reduction !== reduction) return
+    this.substituteEvents(complete, undefined)
+    this.persistence.announceHistory(this.header.id)
   }
 
   /** Run `operation` after every earlier flush or close settles; a failure does not block later ones. */

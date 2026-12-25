@@ -1670,6 +1670,24 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect((await ctx.sessionPersistence.stat(released.id))?.revision).toBe(before?.revision)
   })
 
+  it.each([
+    ['decodes the file again', false, 2], ['still serves the events recovered from a torn tail', true, 1],
+  ])('a write handle whose opening copy was released %s', async (_case, torn, reads) => {
+    const m = meta('release-primed', '/work')
+    await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    const path = rawLogPath(root, '/work', m.id)
+    if (torn) await appendFile(path, (await readFile(path)).subarray(0, 20))
+    readTally.enabled = true
+    const handle = await ctx.sessionPersistence.open(m.id, 'write')
+    try {
+      ctx.sessionPersistence.releaseDecodedLog(m.id)
+      expect((await handle.read()).events).toEqual(oneTurnLog())
+      expect(readTally.bySuffix.get(path)).toBe(reads)
+    } finally {
+      await handle.close()
+    }
+  })
+
   it('a handle read retries once when the file revision changes during the read', async () => {
     const m = meta('read-revision-race', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())

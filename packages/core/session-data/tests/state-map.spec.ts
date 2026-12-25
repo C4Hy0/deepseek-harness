@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { buildSessionHeader, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionData, SessionStateRegistration, SessionStoredStateRows } from '@deepseek-ai/dsh-session-data'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { z } from 'zod'
@@ -144,5 +144,92 @@ describe('checkpoint rows', () => {
     expect(ctx.sessionData.getStatesFromCache(buildSessionHeader(id('cached-none')))).toBeUndefined()
     expect(ctx.sessionData.getStatesFromCache(buildSessionHeader(id('cached-none')), ['test/restored'], { acceptLowerFormatVersion: true }))
       .toBeUndefined()
+  })
+})
+
+describe('states over a reduced log', () => {
+  const HISTORY = 3
+  /** Data of five turns whose first three lost their content: the reduced turns all read 0. */
+  function reducedData(
+    ctx: Context, raw: string, reduction: Partial<SessionHistoryReduction> = {}, checkpoint: SessionStoredStateRows = {},
+  ) {
+    const complete = Array.from({ length: HISTORY }, (_, seq) => turnStart(seq))
+    const readCompleteHistory = vi.fn(() => complete)
+    const data = provider(ctx).replayDecodedLog({
+      header: buildSessionHeader(id(raw)),
+      events: Array.from({ length: 5 }, (_, seq) =>
+        seq < HISTORY ? { ...turnStart(seq), data: { turn: 0 } } as SessionEvent : turnStart(seq)),
+      inheritedEventCount: SessionLogOffset(0),
+      eventState: 'detached',
+    }, {
+      checkpoint,
+      reduction: { historyStart: SessionLogOffset(HISTORY), states: {}, foldableStates: [], readCompleteHistory, ...reduction },
+    })
+    return { data, readCompleteHistory }
+  }
+  /** Sums turn numbers, so a fold over reduced turns gives another value. */
+  const summing: SessionStateRegistration<string, number> = {
+    key: 'test/sum', init: () => 0, apply: (sum, event) => event.type === 'turn/start' ? sum + event.data.turn : sum,
+    stateVersion: 1, stateSchema: z.number(),
+  }
+
+  it('continue from the value the reduction carries', async () => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(summing)
+    const { data, readCompleteHistory } = reducedData(ctx, 'carried', { states: { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 6 } } })
+    expect(data.getState('test/sum')).toMatchObject({ value: 15, meta: { seq: 4 } })
+    expect(readCompleteHistory).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is missing', {}],
+    ['has another version', { 'test/sum': { ver: 2, seq: SessionSeq(2), val: 6 } }],
+    ['fails its schema', { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 'six' } }],
+  ] as const)('fold the complete stored history when the carried value %s', async (_case, states) => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(summing)
+    const { data, readCompleteHistory } = reducedData(ctx, 'uncarried', { states })
+    expect(data.getState('test/sum')?.value).toBe(15)
+    expect(readCompleteHistory).toHaveBeenCalledOnce()
+  })
+
+  it('fold the reduced events themselves when the reduction names the state as foldable', async () => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(counting('test/count'))
+    const { data, readCompleteHistory } = reducedData(ctx, 'foldable', { foldableStates: ['test/count'] })
+    expect(data.getState('test/count')?.value).toBe(5)
+    expect(readCompleteHistory).not.toHaveBeenCalled()
+  })
+
+  it('report a storage failure as the failure of the state, not of the other states', async () => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(summing)
+    await ctx.sessionData.register(counting('test/count'))
+    const failure = new Error('storage is gone')
+    const { data } = reducedData(ctx, 'unreadable', { foldableStates: ['test/count'], readCompleteHistory: () => { throw failure } })
+    expect(data.getState('test/sum')).toMatchObject({ value: 0, meta: { seq: -1, error: true }, error: failure })
+    expect(data.getState('test/count')?.value).toBe(5)
+  })
+
+  it('keep the value a state had reached before the reduction', async () => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(summing)
+    const data = replay(ctx, 'live', 5, {})
+    expect(data.getState('test/sum')?.value).toBe(15)
+    data.substituteEvents?.([{ ...turnStart(0), data: { turn: 0 } } as SessionEvent], {
+      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], readCompleteHistory: () => [],
+    })
+    data.append([turnStart(5)])
+    expect(data.getState('test/sum')?.value).toBe(21)
+  })
+
+  it('ignore a checkpoint row older than the removed content', async () => {
+    const ctx = await memoryContext()
+    await ctx.sessionData.register(summing)
+    const carried = { states: { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 6 } } }
+    const older = reducedData(ctx, 'older-row', carried, { 'test/sum': { ver: 1, seq: SessionSeq(0), val: 1 } })
+    expect(older.data.getState('test/sum')?.value).toBe(15)
+    const newer = reducedData(ctx, 'newer-row', carried, { 'test/sum': { ver: 1, seq: SessionSeq(3), val: 100 } })
+    expect(newer.data.getState('test/sum')?.value).toBe(105)
   })
 })

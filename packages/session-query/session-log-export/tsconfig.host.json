@@ -22,6 +22,7 @@
     { "path": "../../session/session-format" },
     { "path": "../../session/session-persistence" },
     { "path": "../../session/session-title" },
-    { "path": "../session-query" }
+    { "path": "../session-query" },
+    { "path": "../../util/error" }
   ]
 }

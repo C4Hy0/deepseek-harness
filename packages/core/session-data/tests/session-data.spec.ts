@@ -188,7 +188,7 @@ describe('ArraySessionData', () => {
     const [start, end] = before
     if (start === undefined || end === undefined) throw new Error('the fixture holds one closed turn')
     const substitute = Object.freeze({ ...end })
-    data.readonlyView().substituteEvents?.([substitute])
+    data.readonlyView().substituteEvents?.([substitute], undefined)
 
     expect(data.snapshotEvents()[1]).toBe(substitute)
     expect(data.eventAt(SessionSeq(1))).toBe(substitute)
@@ -196,6 +196,25 @@ describe('ArraySessionData', () => {
     expect(sessionLog[1]).toBe(substitute)
     expect(before[1]).toBe(end)
     expect(data.seq).toBe(2)
+  })
+
+  it('reports the reduction of its last substitution, also through its view, and has no stored history to restore', async () => {
+    const data = detached('reduced')
+    const reduction = { historyStart: SessionLogOffset(1), states: {}, foldableStates: [], readCompleteHistory: () => [] }
+    expect(data.readonlyView().reduction).toBeUndefined()
+    data.substituteEvents([], reduction)
+    expect(data.readonlyView().reduction).toBe(reduction)
+    await data.readonlyView().restoreHistory?.()
+    expect(data.reduction).toBe(reduction)
+    data.substituteEvents([], undefined)
+    expect(data.readonlyView().reduction).toBeUndefined()
+  })
+
+  it('builds a fork from the complete history supplied for reduced data', () => {
+    const data = detached('fork-reduced', [...turn(0), ...turn(2)])
+    const complete = turn(0).map(event => ({ ...event, time: 99 }))
+    const { options } = buildForkCreation(data, id('fork-child'), { at: SessionSeq(3) }, complete)
+    expect(options.seed?.slice(0, 4).map(event => event.time)).toEqual([99, 99, 2, 3])
   })
 
   it('refuses a substitute that is not the event held at its seq, before replacing any', () => {
@@ -208,7 +227,8 @@ describe('ArraySessionData', () => {
       { ...start, seq: end.seq, time: end.time },
     ] as SessionEvent[]
     for (const event of refused) {
-      expect(() => { data.substituteEvents([{ ...start }, event]) }).toThrow(expect.objectContaining({ code: SESSION_EVENT_MISMATCH }))
+      expect(() => { data.substituteEvents([{ ...start }, event], undefined) })
+        .toThrow(expect.objectContaining({ code: SESSION_EVENT_MISMATCH }))
     }
     expect(data.snapshotEvents()[0]).toBe(start)
     expect(data.snapshotEvents()[1]).toBe(end)

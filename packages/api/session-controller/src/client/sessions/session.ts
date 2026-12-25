@@ -1005,6 +1005,7 @@ export class Session implements SessionFace {
       openState: this.openState,
       openError: this.openError,
       hasMore: this.hasMore,
+      ...this.openState === 'open' && !this.hasMore && this.baseSeq > 0 ? { historyStartSeq: this.baseSeq } : {},
       historyWasPartial: this.historyWasPartial,
       loadingOlder: this.loadingOlder,
       historyLoadStatus: this.historyLoadStatus,

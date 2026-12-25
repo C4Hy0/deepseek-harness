@@ -254,6 +254,7 @@ describe('Session history and Web follow', () => {
       cursor: attached.seq - 1,
       projections: { asOfSeq: attached.seq - 1, values: {} },
       retain: vi.fn(),
+      data: attached.readonlyView(),
       [Symbol.dispose]: vi.fn(),
     } as unknown as SessionObservation)
     await expect(opening).resolves.toMatchObject({
@@ -486,7 +487,7 @@ describe('Session history and Web follow', () => {
     const meta = { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: 1, cwd: '/workspace' }
     const disposePromotion = vi.fn()
     const promotion = {
-      source: 'prepared', header: meta, events: [], cursor: -1,
+      source: 'prepared', header: meta, events: [], cursor: -1, data: {},
       projections: { asOfSeq: -1, values: {} },
       retain: vi.fn(), [Symbol.dispose]: disposePromotion,
     } as unknown as SessionObservation

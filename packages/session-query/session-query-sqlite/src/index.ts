@@ -523,7 +523,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
             assertNotAborted(signal)
             assertSessionHeadersCompatible(entry.header, loaded.header)
-            entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)
+            entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events, loaded.historyStart)
           }
           assertNotAborted(signal)
           const afterSnapshots = await persistence.list(listOptions)
@@ -870,21 +870,23 @@ function selectedDocumentsParams(query: string, persistenceVisible: boolean): Ar
 }
 
 function observeLive(session: Session): ObservedSession {
+  const { reduction } = session.readonlyView()
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  return observeSession(session.header, session.inheritedEventCount, session.snapshotEvents())
+  return observeSession(session.header, session.inheritedEventCount, session.snapshotEvents(), reduction?.historyStart)
 }
 
 function observeSession(
   header: SessionHeader,
   inheritedEventCount: SessionLogOffset,
   events: readonly SessionEvent[],
+  historyStart?: SessionLogOffset,
 ): ObservedSession {
   const detachedHeader = structuredClone(header)
   const detachedEvents = events.map(event => structuredClone(event))
   return {
     header: detachedHeader,
     inheritedEventCount,
-    documents: buildSessionEventSearchDocuments(detachedHeader.id, detachedEvents),
+    documents: buildSessionEventSearchDocuments(detachedHeader.id, detachedEvents, historyStart),
     fingerprint: createHash('sha256')
       .update(JSON.stringify({ header: detachedHeader, inheritedEventCount, events: detachedEvents }))
       .digest('base64url'),

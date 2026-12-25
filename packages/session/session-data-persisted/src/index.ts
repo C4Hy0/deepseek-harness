@@ -7,7 +7,7 @@
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { checkSessionLog, interruptedTurnClosers, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { CheckSessionLogResult, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { appendInheritedSeedMarker, SESSION_DATA_CORRUPT, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type {
   ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
@@ -17,6 +17,7 @@ import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persis
 import type { SessionAccess, SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import type { CachedSnapshotOptions } from '@deepseek-ai/dsh-session-projection-cache'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
+import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { ReadonlyPersistedSessionData, PersistedSessionData } from './data.ts'
 
 /**
@@ -60,10 +61,31 @@ export class PersistedSessionDataService extends SessionDataService {
   }
 
   /** Open a stored Session through the persistence backend mounted in this service's domain; the caller owns the handle. */
-  private openHandle(id: SessionId, access: SessionAccess, signal: AbortSignal | undefined): Promise<SessionHandle> {
+  private openHandle(id: SessionId, access: SessionAccess, signal: AbortSignal | undefined, complete = false): Promise<SessionHandle> {
     const persistence = this.ctx.get('sessionPersistence')
     if (persistence === undefined) return Promise.reject(new SessionPersistenceNotFoundError(id))
-    return persistence.open(id, access, signal === undefined ? {} : { signal })
+    return persistence.open(id, access, { ...signal === undefined ? {} : { signal }, ...complete ? { complete } : {} })
+  }
+
+  /**
+   * Read complete stored events from seq 0, also while a log reducer is registered.
+   * @param id - stored Session identity.
+   * @param end - number of events to read.
+   * @param signal - optional cancellation.
+   * @returns deeply frozen events; fewer than `end` when storage holds fewer.
+   */
+  async readCompleteEvents(id: SessionId, end: SessionLogOffset, signal?: AbortSignal): Promise<readonly SessionEvent[]> {
+    await using handle = await this.openHandle(id, 'read', signal, true)
+    const read = await handle.read(0, end, signal === undefined ? {} : { signal })
+    return read.eventState === 'shared-frozen' ? read.events : read.events.map(event => deepFreeze(event))
+  }
+
+  /**
+   * Tell consumers to read a Session's older events again.
+   * @param id - Session whose history became complete.
+   */
+  announceHistory(id: SessionId): void {
+    this.ctx.emit('session-data/history-changed', id)
   }
 
   private async openWrite(id: SessionId, signal: AbortSignal | undefined): Promise<SessionData> {
@@ -81,7 +103,7 @@ export class PersistedSessionDataService extends SessionDataService {
         id, structuredClone(handle.header), [...read.events, ...closers], handle.inheritedEventCount, read.eventState,
       )
       if (closers.length > 0) await handle.append(closers)
-      return new PersistedSessionData(log, this, { handle, storedCount: log.events.length })
+      return new PersistedSessionData(log, this, { handle, storedCount: log.events.length, reduction: read.reduction })
     } catch (error: unknown) {
       try {
         await handle.close()
@@ -116,15 +138,12 @@ export class PersistedSessionDataService extends SessionDataService {
     } catch (error: unknown) {
       throw new HarnessError(error instanceof Error ? error.message : 'unknown error', SESSION_DATA_CORRUPT, { cause: error })
     }
-    const data = new ReadonlyPersistedSessionData(log, this, { persistedEventCount: SessionLogOffset(stored.length) })
+    const data = new ReadonlyPersistedSessionData(log, this, {
+      persistedEventCount: SessionLogOffset(stored.length), reduction: read.reduction,
+    })
     // Seed the cells from the cache rows that match this data, validating each row through the log;
     // every key folds on its first read.
     this.states.restoreFromCheckpoint(data, this.ctx.get('sessionProjectionCache')?.checkpointRowsFor(data) ?? {})
-    try {
-      await this.ctx.parallel('session-data/opened', data)
-    } catch (error: unknown) {
-      this.ctx.logger.warn(`session "${id}": session-data/opened listener failed: ${String(error)}`)
-    }
     return data
   }
 

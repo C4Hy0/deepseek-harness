@@ -402,6 +402,32 @@ type SubagentDescendantListEntry = SubagentListEntry & {
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxsubagentarchive--subagentarchive"></a>
+
+### `ctx.subagentArchive` — `SubagentArchive`
+
+Host half of subagent archiving.
+
+```ts cordis-catalog
+/**
+ * Remove an inactive subagent, and with it the subagents it created, from its parent's listings. Archiving an
+ * archived subagent changes nothing.
+ * @param request - the subagent and the Session whose catalog holds it.
+ * @throws {RemoteError} `subagentArchive/not-found`, `subagentArchive/active`, or the failure to open the parent.
+ */
+@Remote({ name: 'archive', resources: { session: request => request.parentSessionId } }) async archive(request: SubagentArchiveRequest): Promise<void>
+
+/**
+ * List an archived subagent again, under a numbered name when a sibling took its name meanwhile. Restoring a
+ * listed subagent changes nothing.
+ * @param request - the subagent and the Session whose catalog holds it.
+ * @throws {RemoteError} `subagentArchive/not-found`, or the failure to open the parent.
+ */
+@Remote({ name: 'restore', resources: { session: request => request.parentSessionId } }) async restore(request: SubagentArchiveRequest): Promise<void>
+```
+
+Source: [`packages/experimental/subagent-archive/src/index.ts`](../../packages/experimental/subagent-archive/src/index.ts)
+
 <a id="ctxsubagentmodelselection--subagentmodelselectionconfig"></a>
 
 ### `ctx.subagentModelSelection` — `SubagentModelSelectionConfig`
@@ -455,6 +481,31 @@ startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }):
  * @returns activation with a message id only for local children.
  */
 startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
+
+/**
+ * Let new children be shown under names that only archived children hold in their parent's stored catalog. The
+ * catalog then receives a unique numbered name, because a log that repeats a name cannot be opened.
+ * @param recorder - stores a child's shown name on its parent; `subagentCatalogPresentation` must project it.
+ * @returns a disposer that ends the reuse; the calling plugin's unload runs it too.
+ */
+recordNamesWith(recorder: SubagentNameRecorder): () => void
+
+/**
+ * Choose the name an archived child is shown under once it is listed again.
+ * @param parent - live Session whose catalog holds the child.
+ * @param childId - archived child.
+ * @returns its previous name, a numbered variant when a sibling uses that one, or undefined for an unnamed child.
+ */
+restoredName(parent: Session, childId: SessionId): string | undefined
+
+/**
+ * Run an operation while a child cannot start, resume, or receive a message.
+ * @param childId - child without running work.
+ * @param operation - operation to run.
+ * @returns the operation's result.
+ * @throws {SubagentError} `SUBAGENT_ACTIVE` when the child or one of its descendants is live.
+ */
+whileInactive<T>(childId: SessionId, operation: () => T | Promise<T>): Promise<T>
 
 /**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.
@@ -645,7 +696,7 @@ registerProvider(provider: SubagentProvider): () => void
 getProvider(name: string): SubagentProvider | undefined
 ```
 
-Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [ModelSelection](core.md) · [SessionId](core.md)
+Types: [Agent](core.md) · [ContentBlock](llm-streaming.md) · [MessageId](llm-streaming.md) · [ModelSelection](core.md) · [Session](session.md) · [SessionId](core.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 

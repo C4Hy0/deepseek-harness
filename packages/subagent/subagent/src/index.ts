@@ -16,7 +16,7 @@ import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { ContentBlock, MessageId, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { Remote, RemoteError, TypertRemoteService, principalOf, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -37,6 +37,7 @@ import type {
   SubagentActivationSpec,
   SubagentInterruptAuthority,
   SubagentMemberNames,
+  SubagentNameRecorder,
   SubagentProvider,
   SubagentRunEndInfo,
   SubagentRunInfo,
@@ -67,6 +68,7 @@ export type {
   SubagentActivationSpec,
   SubagentInterruptAuthority,
   SubagentMemberNames,
+  SubagentNameRecorder,
   SubagentProvider,
   SubagentResult,
   SubagentRun,
@@ -103,7 +105,9 @@ export type { AgentMessageSource, SubagentSettledMessageSource } from './continu
 export type * from './control-types.ts'
 export type { SubagentDescendantListEntry } from './list-children.ts'
 export type { SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
-export type { SubagentCatalogEntry, SubagentIdentityProjection, SubagentTimingProjection } from './projection-types.ts'
+export type {
+  SubagentCatalogEntry, SubagentCatalogPresentation, SubagentIdentityProjection, SubagentTimingProjection,
+} from './projection-types.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -176,6 +180,7 @@ export class SubagentRuntime extends TypertRemoteService {
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
   private manager: SubagentManager | undefined
+  private nameRecorder: SubagentNameRecorder | undefined
   /**
    * The contained lifecycle-edge publisher. Built here because scoped dispatch
    * keys its carrier by this exact service instance, whose own context filter
@@ -198,6 +203,9 @@ export class SubagentRuntime extends TypertRemoteService {
       const manager = new SubagentManager(childCtx, {
         identityOf: session => identityProjection.stateOf(session).identity,
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
+        presentationOf: session => childCtx.sessionProjections.getProjections(session, ['subagentCatalogPresentation'])
+          .values.subagentCatalogPresentation,
+        nameRecorder: () => this.nameRecorder,
         emitLifecycle: this.emitLifecycle,
       }, () => this.maxActiveSubagents)
       this.manager = manager
@@ -269,6 +277,42 @@ export class SubagentRuntime extends TypertRemoteService {
       this.assertProviderCurrent(provider)
       return start(request)
     })
+  }
+
+  /**
+   * Let new children be shown under names that only archived children hold in their parent's stored catalog. The
+   * catalog then receives a unique numbered name, because a log that repeats a name cannot be opened.
+   * @param recorder - stores a child's shown name on its parent; `subagentCatalogPresentation` must project it.
+   * @returns a disposer that ends the reuse; the calling plugin's unload runs it too.
+   */
+  recordNamesWith(recorder: SubagentNameRecorder): () => void {
+    if (this.nameRecorder !== undefined) throw /* plain-error: Two recorders are a composition defect. */ new Error('subagent names already have a recorder')
+    const dispose = this.ctx.effect(() => {
+      this.nameRecorder = recorder
+      return () => { this.nameRecorder = undefined }
+    }, 'subagents.recordNamesWith()')
+    return () => { void dispose() }
+  }
+
+  /**
+   * Choose the name an archived child is shown under once it is listed again.
+   * @param parent - live Session whose catalog holds the child.
+   * @param childId - archived child.
+   * @returns its previous name, a numbered variant when a sibling uses that one, or undefined for an unnamed child.
+   */
+  restoredName(parent: Session, childId: SessionId): string | undefined {
+    return this.requireManager().restoredName(parent, childId)
+  }
+
+  /**
+   * Run an operation while a child cannot start, resume, or receive a message.
+   * @param childId - child without running work.
+   * @param operation - operation to run.
+   * @returns the operation's result.
+   * @throws {SubagentError} `SUBAGENT_ACTIVE` when the child or one of its descendants is live.
+   */
+  whileInactive<T>(childId: SessionId, operation: () => T | Promise<T>): Promise<T> {
+    return this.requireManager().whileInactive(childId, operation)
   }
 
   /**

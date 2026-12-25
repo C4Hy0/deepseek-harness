@@ -980,6 +980,18 @@ interface ReadonlySessionData {
    */
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[]
   /**
+   * Replace held event objects with equivalent ones, so that the supplier of
+   * the replacements decides where their payloads are held. The replacement
+   * reaches this data and the Session constructed over it; an array returned
+   * by an earlier read keeps the original objects. Nothing is stored, and the
+   * log's length, order, and content stay the same. Data that does not hold
+   * its events as objects omits this member.
+   * @param events - deeply frozen events, each equal in envelope and payload to the event held at its seq.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_MISMATCH}, before replacing anything, when the data holds
+   *   no event at a seq or the held event's type or time differs.
+   */
+  substituteEvents?(events: readonly SessionEvent[]): void
+  /**
    * Read one registered state at the current log end through the `sessionData`
    * service that created this data; see {@link SessionDataService.getState}.
    * @param key - the registered state key.
@@ -1027,6 +1039,14 @@ interface SessionData extends ReadonlySessionData {
    * @param events - validated, deeply frozen events at the next sequence numbers.
    */
   append(events: readonly SessionEvent[]): void
+  /**
+   * Receive the array in which the Session constructed over this data keeps
+   * its accepted events, so that {@link ReadonlySessionData.substituteEvents}
+   * reaches it. Only the `Session` constructor calls this, once. Data without
+   * `substituteEvents` omits this member.
+   * @param log - the Session's array, holding the event of seq `n` at index `n`; the Session alone appends to it.
+   */
+  shareLog?(log: SessionEvent[]): void
   /**
    * Write the buffered prefix that storage has not received yet: seed events,
    * inherited or resume markers, and synthetic recovery closers. Call this
@@ -1944,6 +1964,30 @@ Awaited parallel durability checkpoint: every listener runs and the caller await
 Types: [Scoped](scope.md)
 
 Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/index.ts)
+
+<a id="session-data-events"></a>
+
+### `session-data/*` events
+
+<a id="session-dataopened--parallel"></a>
+
+#### `session-data/opened` — parallel
+
+Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it. The open awaits every listener; a listener failure is logged and does not fail the open. Write opens do not emit it.
+
+```ts cordis-catalog
+/**
+ * Stored Session data opened for reading, after its log passed validation
+ * and its stored states were restored, and before `open` returns it. The
+ * open awaits every listener; a listener failure is logged and does not
+ * fail the open. Write opens do not emit it.
+ * @param data - the opened read-only data, which no reader holds yet.
+ * @mode parallel
+ */
+'session-data/opened'(data: ReadonlySessionData): Promise<void> | void
+```
+
+Source: [`packages/core/session-data/src/data.ts`](../../packages/core/session-data/src/data.ts)
 
 <a id="timeline-events"></a>
 

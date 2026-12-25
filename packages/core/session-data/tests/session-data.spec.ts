@@ -7,7 +7,7 @@ import { buildSessionHeader, checkSessionLog, SessionLogOffset, SessionSeq } fro
 import type { CheckSessionLogResult, Session as SessionInterface, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import {
   appendInheritedSeedMarker, ArraySessionData, buildForkCreation, ReadonlyArraySessionData, SESSION_DATA_READONLY,
-  SESSION_DATA_SERVICE_UNAVAILABLE, SessionDataService,
+  SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_MISMATCH, SessionDataService,
 } from '@deepseek-ai/dsh-session-data'
 import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
 import SessionStore, { Session } from '@deepseek-ai/dsh-session-store'
@@ -179,6 +179,40 @@ describe('ArraySessionData', () => {
     await expect(data.flush()).resolves.toBeUndefined()
     await expect(data.close()).resolves.toBeUndefined()
     await expect(data.close()).resolves.toBeUndefined()
+  })
+
+  it('substitutes held events for later reads, through its view and in the log its Session shares', () => {
+    const data = detached('substituted')
+    const sessionLog = [...data.snapshotEvents()]
+    data.shareLog(sessionLog)
+    const before = data.snapshotEvents()
+    const [start, end] = before
+    if (start === undefined || end === undefined) throw new Error('the fixture holds one closed turn')
+    const substitute = Object.freeze({ ...end })
+    data.readonlyView().substituteEvents?.([substitute])
+
+    expect(data.snapshotEvents()[1]).toBe(substitute)
+    expect(data.eventAt(SessionSeq(1))).toBe(substitute)
+    expect(sessionLog).toEqual([start, substitute])
+    expect(sessionLog[1]).toBe(substitute)
+    expect(before[1]).toBe(end)
+    expect(data.seq).toBe(2)
+  })
+
+  it('refuses a substitute that is not the event held at its seq, before replacing any', () => {
+    const data = detached('mismatched')
+    const [start, end] = data.snapshotEvents()
+    if (start === undefined || end === undefined) throw new Error('the fixture holds one closed turn')
+    const refused = [
+      { ...end, seq: SessionSeq(9) },
+      { ...end, time: end.time + 1 },
+      { ...start, seq: end.seq, time: end.time },
+    ] as SessionEvent[]
+    for (const event of refused) {
+      expect(() => { data.substituteEvents([{ ...start }, event]) }).toThrow(expect.objectContaining({ code: SESSION_EVENT_MISMATCH }))
+    }
+    expect(data.snapshotEvents()[0]).toBe(start)
+    expect(data.snapshotEvents()[1]).toBe(end)
   })
 
   it('rejects forks, which the array data does not implement', async () => {

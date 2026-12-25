@@ -1655,6 +1655,23 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(readTally.bySuffix.get(rawLogPath(root, '/work', third.id))).toBe(1)
   })
 
+  it('releasing a decoded log re-parses its artifact on the next read and leaves other ids memoized', async () => {
+    const released = meta('memo-released', '/work')
+    const kept = meta('memo-kept', '/work')
+    for (const m of [released, kept]) await writeLog(ctx.sessionPersistence, m, oneTurnLog())
+    readTally.enabled = true
+    for (const m of [released, kept]) await readAll(ctx.sessionPersistence, m.id)
+    const before = await ctx.sessionPersistence.stat(released.id)
+    ctx.sessionPersistence.releaseDecodedLog(released.id)
+    ctx.sessionPersistence.releaseDecodedLog(meta('memo-never-read', '/work').id)
+
+    expect((await readAll(ctx.sessionPersistence, released.id)).events).toEqual(oneTurnLog())
+    await readAll(ctx.sessionPersistence, kept.id)
+    expect(readTally.bySuffix.get(rawLogPath(root, '/work', released.id))).toBe(2)
+    expect(readTally.bySuffix.get(rawLogPath(root, '/work', kept.id))).toBe(1)
+    expect((await ctx.sessionPersistence.stat(released.id))?.revision).toBe(before?.revision)
+  })
+
   it('a handle read retries once when the file revision changes during the read', async () => {
     const m = meta('read-revision-race', '/work')
     await writeLog(ctx.sessionPersistence, m, oneTurnLog())

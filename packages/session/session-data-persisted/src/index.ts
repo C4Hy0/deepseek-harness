@@ -120,6 +120,11 @@ export class PersistedSessionDataService extends SessionDataService {
     // Seed the cells from the cache rows that match this data, validating each row through the log;
     // every key folds on its first read.
     this.states.restoreFromCheckpoint(data, this.ctx.get('sessionProjectionCache')?.checkpointRowsFor(data) ?? {})
+    try {
+      await this.ctx.parallel('session-data/opened', data)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`session "${id}": session-data/opened listener failed: ${String(error)}`)
+    }
     return data
   }
 

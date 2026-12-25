@@ -357,6 +357,20 @@ describe('incremental DeepSeek session-log upload', () => {
     })
   })
 
+  it('waits while events it has not uploaded lack their content, and continues once they are complete', async () => {
+    const { ctx, session } = await harness('reduced')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.readonlyView().substituteEvents?.([], {
+      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], readCompleteHistory: () => [],
+    })
+    const held = await ctx.deepseekLlmApiExtensions.prepare({ body: body(), ...endpoint, sessionId: session.id })
+    expect(held.fields.dsh_session_log).toBeUndefined()
+    session.readonlyView().substituteEvents?.([], undefined)
+    const complete = await ctx.deepseekLlmApiExtensions.prepare({ body: body(), ...endpoint, sessionId: session.id })
+    expect(complete.fields.dsh_session_log).toMatchObject({ afterSeq: -1, throughSeq: 1 })
+  })
+
   it('adds the available shell and sandbox environment facts', async () => {
     const { ctx, session } = await harness('shell-environment')
     const resolved: ExecutionEnvironmentSnapshot = {

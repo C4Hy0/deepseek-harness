@@ -44,6 +44,10 @@ export class WebController {
         throw error
       })
     validateObservationAddress(request.address, observation)
+    // A client replaces its whole window when a stream ends and reopens, which drops or restores older events.
+    queue.own(this.ctx.on('session-data/history-changed', (changed) => {
+      if (changed === undefined || changed === sessionId) queue[Symbol.dispose]()
+    }, { global: true }))
     let opening: SessionFollowFrame = {
       type: 'snapshot',
       header: { ...observation.header },

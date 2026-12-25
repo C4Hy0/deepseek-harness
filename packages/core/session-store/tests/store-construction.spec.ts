@@ -39,7 +39,7 @@ describe('SessionStore.prepare', () => {
     }), { surfaceOp: 'append' })
     let reads = 0
     const substitute = Object.freeze({ ...event, get data() { reads += 1; return event.data } })
-    session.readonlyView().substituteEvents?.([substitute])
+    session.readonlyView().substituteEvents?.([substitute], undefined)
 
     expect(session.deriveMessages()).toEqual([event.data])
     expect(reads).toBeGreaterThan(0)

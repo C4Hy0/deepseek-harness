@@ -11,6 +11,7 @@ import { environmentOf, executionEnvironmentOf, type HostFactsOptions } from './
 import { Service, type Context, type Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type {} from '@deepseek-ai/dsh-session-data'
 import type { DeepSeekLlmApiHeaderRequest } from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { KNOWN_SESSION_EVENT_TYPES, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -252,6 +253,8 @@ export class SessionLogDeepSeekService extends Service {
         }
 
         const afterSeq = acceptedThrough(session)
+        // An upload continues where the last one ended; events without their content are not part of the log.
+        if (afterSeq + 1 < (session.readonlyView().reduction?.historyStart ?? 0)) return undefined
         // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
         const pending = session.snapshotEvents(SessionLogOffset(afterSeq + 1))
         const envelope = {

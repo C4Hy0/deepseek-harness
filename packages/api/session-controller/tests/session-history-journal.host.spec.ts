@@ -10,6 +10,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type LlmAttemptId, type ToolCallId, createMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { HistoryController } from '../src/history/controller.ts'
 import { WebController } from '../src/web/controller.ts'
@@ -115,6 +116,37 @@ function pageEvents(page: SessionPage): SessionWireEvent[] {
 }
 
 describe('Session history raw journal', () => {
+  it('pages only through available history, and ends a followed stream when that history changes', async () => {
+    const { ctx } = await harness()
+    const { history, web } = await controllers(ctx)
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('reduced-history'), meta: { cwd: '/workspace' } })
+    for (let turn = 1; turn <= 3; turn++) {
+      session.append('turn/start', { turn })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    const address = { kind: 'session', sessionId: session.id } as const
+    const abort = new AbortController()
+    const followed = (await openFollow(web, session.id, abort.signal))[Symbol.asyncIterator]()
+    ctx.emit('session-data/history-changed', 'another-session' as SessionId)
+    session.append('turn/start', { turn: 4 })
+    expect((await followed.next()).value).toMatchObject({ type: 'event' })
+
+    session.readonlyView().substituteEvents?.([], {
+      historyStart: SessionLogOffset(3), states: {}, foldableStates: [], readCompleteHistory: () => [],
+    })
+    ctx.emit('session-data/history-changed', session.id)
+    expect(await followed.next()).toEqual({ done: true, value: undefined })
+
+    const page = await history.events({ address, throughSeq: 6 }, abort.signal)
+    expect(pageEvents(page).map(event => event.seq)).toEqual([3, 4, 5, 6])
+    expect(page.hasMore).toBe(false)
+    const newest = await history.events({ address, throughSeq: 6, turnWindow: { minMessages: 1, minTurns: 1 } }, abort.signal)
+    expect(newest.hasMore).toBe(false)
+    const older = await history.events({ address, throughSeq: 6, beforeSeq: 2 }, abort.signal)
+    expect(older).toMatchObject({ records: [], hasMore: false })
+    await ctx.fiber.dispose()
+  })
+
   it('opens an empty opted-in Assistant baseline before any live attempt exists', async () => {
     const { ctx } = await harness()
     const session = await createLiveSession(ctx, { id: brandString<SessionId>('journal-empty-baseline'), meta: { cwd: '/workspace' } })

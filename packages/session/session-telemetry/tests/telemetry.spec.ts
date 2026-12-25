@@ -325,6 +325,18 @@ describe('SessionTelemetryCoordinator capture', () => {
 })
 
 describe('SessionTelemetryCoordinator on-demand capture', () => {
+  it('leaves out events whose content the Session no longer holds', async () => {
+    const { ctx, backend, coordinator } = await setup(new FakeBackend(), 'on-demand')
+    const session = await liveSession(ctx, 'on-demand-reduced')
+    appendTurn(session)
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.readonlyView().substituteEvents?.([], {
+      historyStart: SessionLogOffset(2), states: {}, foldableStates: [], readCompleteHistory: () => [],
+    })
+    coordinator.captureSession(session)
+    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([2])
+  })
+
   it('captures one canonical-log prefix at a time without following later events', async () => {
     const { ctx, backend, coordinator } = await setup(new FakeBackend(), 'on-demand')
     const session = await liveSession(ctx, 'on-demand-prefix')

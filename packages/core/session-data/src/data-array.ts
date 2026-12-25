@@ -6,7 +6,7 @@
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { needsInheritedSeedMarker, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_MISMATCH } from './data.ts'
 import type {
   ReadonlySessionData, SessionData, SessionDataService, SessionForkOptions, SessionStateEntry, SessionStateKeySelection,
@@ -34,16 +34,19 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
   private view: ReadonlySessionData | undefined
   /** Accepted-event array of the Session constructed over this data; see {@link SessionData.shareLog}. */
   private sessionLog: SessionEvent[] | undefined
+  private currentReduction: SessionHistoryReduction | undefined
 
   /**
    * @param log - log from `checkSessionLog`; the data takes ownership of `log.events`.
    * @param service - the `sessionData` service the data binds: the service that creates it.
+   * @param reduction - facts about the content `log.events` lacks; omitted for a complete log.
    */
-  constructor(log: CheckSessionLogResult, service: SessionDataService) {
+  constructor(log: CheckSessionLogResult, service: SessionDataService, reduction?: SessionHistoryReduction) {
     this.header = log.header
     this.inheritedEventCount = log.inheritedEventCount
     this.events = log.events
     this.#service = service
+    this.currentReduction = reduction
   }
 
   /**
@@ -98,12 +101,16 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     return Promise.resolve(this.snapshotEvents(fromSeq, toSeqExclusive))
   }
 
-  substituteEvents(events: readonly SessionEvent[]): void {
+  get reduction(): SessionHistoryReduction | undefined {
+    return this.currentReduction
+  }
+
+  substituteEvents(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
     for (const event of events) {
       const held = this.events[event.seq]
       if (held?.type !== event.type || held.time !== event.time) {
         throw new HarnessError(
-          `session "${this.header.id}" holds no event equal to the substitute for seq ${String(event.seq)}`,
+          `session "${this.header.id}" holds no event like the substitute for seq ${String(event.seq)}`,
           SESSION_EVENT_MISMATCH,
         )
       }
@@ -112,6 +119,7 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
       this.events[event.seq] = event
       if (this.sessionLog !== undefined) this.sessionLog[event.seq] = event
     }
+    this.currentReduction = reduction
     this.eventsSnapshot = undefined
   }
 
@@ -163,6 +171,11 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     }
     for (const event of events) this.events.push(event)
     this.eventsSnapshot = undefined
+  }
+
+  /** Do nothing: array data has no stored history; see {@link ReadonlySessionData.restoreHistory}. */
+  restoreHistory(): Promise<void> {
+    return Promise.resolve()
   }
 
   /** Do nothing: array data owns no write handle; see {@link SessionData.flush}. */
@@ -222,8 +235,16 @@ class ReadonlySessionDataView implements ReadonlySessionData {
     return this.source.snapshotEvents(fromSeq, toSeqExclusive)
   }
 
-  substituteEvents(events: readonly SessionEvent[]): void {
-    this.source.substituteEvents(events)
+  get reduction(): SessionHistoryReduction | undefined {
+    return this.source.reduction
+  }
+
+  substituteEvents(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
+    this.source.substituteEvents(events, reduction)
+  }
+
+  restoreHistory(): Promise<void> {
+    return this.source.restoreHistory()
   }
 
   getState(key: string): SessionStateEntry<unknown> | undefined {

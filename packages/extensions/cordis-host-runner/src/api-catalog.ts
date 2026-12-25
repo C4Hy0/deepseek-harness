@@ -5420,14 +5420,32 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: '@Remote({ name: \'archive\', resources: { session: request => request.parentSessionId } }) async archive(request: SubagentArchiveRequest): Promise<void>',
         description: 'Remove an inactive subagent, and with it the subagents it created, from its parent\'s listings. Archiving an archived subagent changes nothing.',
-        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it.' }],
+        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it; a stored Session is opened first.' }],
         throws: ['{RemoteError} `subagentArchive/not-found`, `subagentArchive/active`, or the failure to open the parent.'],
       },
       {
         signature: '@Remote({ name: \'restore\', resources: { session: request => request.parentSessionId } }) async restore(request: SubagentArchiveRequest): Promise<void>',
         description: 'List an archived subagent again, under a numbered name when a sibling took its name meanwhile. Restoring a listed subagent changes nothing.',
-        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it.' }],
+        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it; a stored Session is opened first.' }],
         throws: ['{RemoteError} `subagentArchive/not-found`, or the failure to open the parent.'],
+      },
+      {
+        signature: 'archivedChildren(parent: Session): readonly SubagentCatalogEntry[]',
+        description: 'List the archived subagents of one live Session. Host callers authorize access to the Session themselves.',
+        parameters: [{ name: 'parent', description: 'live Session whose catalog holds the subagents.' }],
+        returns: 'catalog entries in creation order, under the names they were last shown under.',
+      },
+      {
+        signature: 'async archiveChild(parent: Session, childId: SessionId, signal?: AbortSignal): Promise<void>',
+        description: 'Archive a subagent of one live Session, as archive does. Host callers authorize access to the Session themselves.',
+        parameters: [{ name: 'parent', description: 'live Session whose catalog holds the subagent.' }, { name: 'childId', description: 'subagent to archive.' }, { name: 'signal', description: 'cancellation before the record is written.' }],
+        throws: ['{SubagentArchiveError} `SUBAGENT_NOT_FOUND`, `SUBAGENT_ACTIVE`, or `SUBAGENT_CREATOR_INACTIVE`.'],
+      },
+      {
+        signature: 'async restoreChild(parent: Session, childId: SessionId): Promise<void>',
+        description: 'Restore a subagent of one live Session, as restore does. Host callers authorize access to the Session themselves.',
+        parameters: [{ name: 'parent', description: 'live Session whose catalog holds the subagent.' }, { name: 'childId', description: 'subagent to list again.' }],
+        throws: ['{SubagentArchiveError} `SUBAGENT_NOT_FOUND` or `SUBAGENT_CREATOR_INACTIVE`.'],
       },
     ],
   },
@@ -13540,6 +13558,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentCapacity',
     declaration: 'export interface SubagentCapacity {\n    readonly running: number;\n    readonly limit: number;\n}',
+  },
+  {
+    name: 'SubagentCatalogEntry',
+    declaration: 'export type SubagentCatalogEntry = {\n    readonly id: SessionId;\n    readonly createdAt: number;\n} & (KnownSubagentCatalogFields | {\n    readonly mode: \'unknown\';\n    readonly label?: string;\n});',
   },
   {
     name: 'SubagentCatalogRow',

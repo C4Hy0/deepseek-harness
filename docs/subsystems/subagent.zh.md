@@ -414,7 +414,7 @@ Host half of subagent archiving.
 /**
  * Remove an inactive subagent, and with it the subagents it created, from its parent's listings. Archiving an
  * archived subagent changes nothing.
- * @param request - the subagent and the Session whose catalog holds it.
+ * @param request - the subagent and the Session whose catalog holds it; a stored Session is opened first.
  * @throws {RemoteError} `subagentArchive/not-found`, `subagentArchive/active`, or the failure to open the parent.
  */
 @Remote({ name: 'archive', resources: { session: request => request.parentSessionId } }) async archive(request: SubagentArchiveRequest): Promise<void>
@@ -422,11 +422,39 @@ Host half of subagent archiving.
 /**
  * List an archived subagent again, under a numbered name when a sibling took its name meanwhile. Restoring a
  * listed subagent changes nothing.
- * @param request - the subagent and the Session whose catalog holds it.
+ * @param request - the subagent and the Session whose catalog holds it; a stored Session is opened first.
  * @throws {RemoteError} `subagentArchive/not-found`, or the failure to open the parent.
  */
 @Remote({ name: 'restore', resources: { session: request => request.parentSessionId } }) async restore(request: SubagentArchiveRequest): Promise<void>
+
+/**
+ * List the archived subagents of one live Session. Host callers authorize access to the Session themselves.
+ * @param parent - live Session whose catalog holds the subagents.
+ * @returns catalog entries in creation order, under the names they were last shown under.
+ */
+archivedChildren(parent: Session): readonly SubagentCatalogEntry[]
+
+/**
+ * Archive a subagent of one live Session, as {@link archive} does. Host callers authorize access to the Session
+ * themselves.
+ * @param parent - live Session whose catalog holds the subagent.
+ * @param childId - subagent to archive.
+ * @param signal - cancellation before the record is written.
+ * @throws {SubagentArchiveError} `SUBAGENT_NOT_FOUND`, `SUBAGENT_ACTIVE`, or `SUBAGENT_CREATOR_INACTIVE`.
+ */
+async archiveChild(parent: Session, childId: SessionId, signal?: AbortSignal): Promise<void>
+
+/**
+ * Restore a subagent of one live Session, as {@link restore} does. Host callers authorize access to the Session
+ * themselves.
+ * @param parent - live Session whose catalog holds the subagent.
+ * @param childId - subagent to list again.
+ * @throws {SubagentArchiveError} `SUBAGENT_NOT_FOUND` or `SUBAGENT_CREATOR_INACTIVE`.
+ */
+async restoreChild(parent: Session, childId: SessionId): Promise<void>
 ```
+
+Types: [Session](session.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/experimental/subagent-archive/src/index.ts`](../../packages/experimental/subagent-archive/src/index.ts)
 

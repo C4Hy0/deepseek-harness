@@ -1,7 +1,8 @@
 /**
  * Web check of the optional subagent archive bundle: archiving a subagent from
  * its Session panel row removes the row and lists it under archived subagents,
- * where restoring brings the row back, also after a reload.
+ * where restoring brings the row back, also after a reload. The agent of the
+ * Session has the archive tools exactly while the bundle is on.
  */
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser } from 'playwright'
@@ -10,6 +11,7 @@ import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { launchWebScaffold, seedSession, watchConsole } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot, showSessionPanel } from './support.ts'
 
+const BUNDLE = '@deepseek-ai/dsh-subagent-archive'
 const BUNDLE_DIR = fileURLToPath(new URL('../../../packages/experimental/subagent-archive', import.meta.url))
 
 /** A Session with two external subagents, whose rows need no child Session. */
@@ -34,7 +36,7 @@ it('archives a subagent from its row and restores it from the archived list', as
   const scaffold = await launchWebScaffold({ profile: { packages: [{ dir: BUNDLE_DIR, enabled: true }] } })
   let browser: Browser | undefined
   try {
-    await seedSession(scaffold, parentLog(), 'subagent-archive')
+    const sessionId = await seedSession(scaffold, parentLog(), 'subagent-archive')
     browser = await chromium.launch()
     const page = await newEnglishPage(browser)
     const tripwire = watchConsole(page)
@@ -70,6 +72,14 @@ it('archives a subagent from its row and restores it from the archived list', as
     await row.waitFor({ timeout: 20_000 })
     await expect.poll(() => archived.count()).toBe(0)
     expect(tripwire.pageErrors).toEqual([])
+
+    const { ctx } = scaffold
+    const resolved = await ctx.sessionController.resolveAgent(sessionId)
+    if ('error' in resolved) throw resolved.error
+    const tools = () => ctx.tools.getAll(resolved.agent).map(tool => tool.name).filter(name => /archive|restore_agent/u.test(name)).sort()
+    expect(tools()).toEqual(['archive_agent', 'list_archived_agents', 'restore_agent'])
+    expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, false)).toMatchObject({ application: 'applied', enabled: false })
+    expect(tools()).toEqual([])
   } finally {
     try {
       await browser?.close()

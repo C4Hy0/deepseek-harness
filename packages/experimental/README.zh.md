@@ -42,7 +42,7 @@ kind: "package-group"
 | [`session-search`](session-search/README.zh.md) | 可选实验性全局会话搜索工具 | — |
 | [`session-auto-resume`](session-auto-resume/README.zh.md) | 可选继续被 Host 重启中断的会话，并提供 Web 恢复卡片 | `ctx.sessionAutoResume` |
 | [`sparse-session`](sparse-session/README.zh.md) | 可选：把 Session 限制为其 Agent 上下文使用的历史，以减少内存占用并加快打开 | — |
-| [`subagent-archive`](subagent-archive/README.zh.md) | 可选：归档子智能体，并重新使用其名称 | `ctx.subagentArchive` |
+| [`subagent-archive`](subagent-archive/README.zh.md) | 可选：由用户和智能体归档子智能体，并重新使用其名称 | `ctx.subagentArchive` |
 | [`terminal-bundle`](terminal-bundle/README.zh.md) | 可选全局持久终端工具 | — |
 | [`badge-skill-bundle`](badge-skill-bundle/README.zh.md) | 可选 powered-by-dsh 徽章技能 | — |
 | [`session-titles-bundle`](session-titles-bundle/README.zh.md) | 随对话中人类提示更新的可选标题 | — |

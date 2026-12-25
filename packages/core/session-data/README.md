@@ -45,6 +45,14 @@ After a successful call, close the data yourself or pass it to [`ctx.agents.crea
 
 `ReadonlySessionData` exposes `header`, `inheritedEventCount`, `seq`, `isEmpty`, the optional `persistedEventCount`, `readEvents(from?, to?)`, `eventAt(seq)`, `snapshotEvents(from?, to?)`, `getState(key)`, `getStates(keys?)`, and `fork(childId, options)`. `eventAt` and `snapshotEvents` are synchronous transitional reads; new code uses `readEvents`. `SessionData` adds `append(events)`, `flush()`, `close()`, and `readonlyView()`, and owns its write handle until `close()`; a read-only instance rejects `append` with `HarnessError` code `SESSION_DATA_READONLY`. A writable instance returns one cached forwarding read-only view from `readonlyView()`, a read-only instance returns itself, and views stay readable after the data closes; `Session.readonlyView()`, added by module augmentation, returns that same view.
 
+<a id="replace-held-events"></a>
+
+### Replace held events
+
+`ReadonlySessionData.substituteEvents?(events)` replaces the event objects the data holds at the given seqs with equal ones, so that a plugin can decide where their payloads are held; [`dsh-sparse-session`](../../experimental/sparse-session/README.md) uses it to read old payloads from disk. The caller guarantees that each substitute is deeply frozen and equal in envelope and payload. The data checks only type and time, and rejects the whole call with `SESSION_EVENT_MISMATCH` before replacing anything when one differs or no event is held at that seq. Later reads return the substitutes, arrays returned earlier keep the originals, and nothing is stored. `Session` passes its own accepted-event array to `SessionData.shareLog?(log)` during construction, so a substitution also reaches the log its surface reads. Both members are optional: data that does not hold its events as objects omits them.
+
+The `session-data/opened` event announces data opened for reading after validation and state restoration, before `open` returns it. The open awaits every listener and logs a listener failure without failing.
+
 <a id="register-and-read-state"></a>
 
 ### Register and read state
@@ -82,6 +90,7 @@ const entry = session.readonlyView().getState('turnCount')
 |---|---|
 | `SESSION_DATA_CORRUPT` | A read open finds a stored log that fails Session validation; `cause` carries the validation error |
 | `SESSION_DATA_READONLY` | `append` is called on read-only data |
+| `SESSION_EVENT_MISMATCH` | `substituteEvents` receives an event whose type or time differs from the event held at its seq, or a seq the data does not hold |
 | `SESSION_DATA_SERVICE_UNAVAILABLE` | `create` or `open` is called on a `sessionData` service instance that has expired with its plugin, or the core array data rejects `fork`, which it does not implement |
 
 A stored Session that is absent, or a missing persistence backend, surfaces `SessionPersistenceNotFoundError` from `dsh-session-persistence` through the provider. Forking at an event the data does not contain raises `SessionForkError` with code `INVALID_BOUNDARY` from `dsh-session`.

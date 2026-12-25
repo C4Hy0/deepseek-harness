@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Sesión dispersa",
+    "description": "Reduce la memoria que usan las sesiones largas. Solo permanecen en memoria los mensajes que un agente aún tiene en su contexto; cuando se compacta una sesión o un subagente, los eventos anteriores pasan a un archivo temporal en el disco y se vuelven a leer cuando hacen falta. Las sesiones guardadas no cambian. Abrir una sesión muy grande tarda un poco más.",
+    "detail": "docs/DETAIL.md"
+  }
+}

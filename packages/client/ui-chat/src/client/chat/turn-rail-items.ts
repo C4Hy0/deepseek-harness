@@ -58,16 +58,21 @@ function outlineEntries(outline: unknown): readonly unknown[] {
  * through. Result ascends by turn.
  * @param loaded - loaded-window rail items (timeline order).
  * @param outline - `turnOutline` projection value, treated as wire data.
+ * @param historyStartSeq - first seq of a window without older history that starts after seq 0: outline turns before
+ *   it have no destination and are left out. Undefined for every other window.
  * @returns every known turn, ascending; a stable empty array when none.
  */
 export function mergeTurnRailItems(
   loaded: readonly TurnNavigationItem[],
   outline: unknown,
+  historyStartSeq?: number,
 ): readonly TurnRailItem[] {
   const byTurn = new Map<number, TurnRailItem>()
+  const loadedTurns = new Set(loaded.map(item => item.turn))
   for (const raw of outlineEntries(outline)) {
     const entry = outlineEntry(raw)
     if (entry === undefined) continue
+    if (historyStartSeq !== undefined && entry.seq < historyStartSeq && !loadedTurns.has(entry.turn)) continue
     byTurn.set(entry.turn, {
       turn: entry.turn,
       prompt: entry.prompt,

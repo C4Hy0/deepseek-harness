@@ -971,17 +971,30 @@ interface ReadonlySessionData {
    */
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[]
   /**
-   * Replace held event objects with equivalent ones, so that the supplier of
-   * the replacements decides where their payloads are held. The replacement
-   * reaches this data and the Session constructed over it; an array returned
-   * by an earlier read keeps the original objects. Nothing is stored, and the
-   * log's length, order, and content stay the same. Data that does not hold
-   * its events as objects omits this member.
-   * @param events - deeply frozen events, each equal in envelope and payload to the event held at its seq.
+   * Present while events below its `historyStart` may have lost their content;
+   * see {@link substituteEvents}. Absent for data that holds its complete log.
+   */
+  readonly reduction?: SessionHistoryReduction | undefined
+  /**
+   * Replace held events by others with the same seq, type, and time, and set
+   * {@link reduction}. The replacement reaches this data and the Session
+   * constructed over it; an array returned by an earlier read keeps the
+   * original events. Nothing is stored, and the log keeps its length and order.
+   * Registered states continue from the values they hold. Data that does not
+   * hold its events as objects omits this member.
+   * @param events - deeply frozen replacements.
+   * @param reduction - facts about the content the log now lacks, or undefined when every event is complete again.
    * @throws `HarnessError` with code {@link SESSION_EVENT_MISMATCH}, before replacing anything, when the data holds
    *   no event at a seq or the held event's type or time differs.
    */
-  substituteEvents?(events: readonly SessionEvent[]): void
+  substituteEvents?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void
+  /**
+   * Read the complete stored events again and end {@link reduction}. Does
+   * nothing for complete data. Data without stored history omits this member.
+   * @returns resolution once every event is complete or the bound service expired; rejects when storage cannot be read,
+   *   leaving the reduction in place.
+   */
+  restoreHistory?(): Promise<void>
   /**
    * Read one registered state at the current log end through the `sessionData`
    * service that created this data; see {@link SessionDataService.getState}.
@@ -1926,23 +1939,24 @@ Source: [`packages/core/session/src/index.ts`](../../packages/core/session/src/i
 
 ### `session-data/*` events
 
-<a id="session-dataopened--parallel"></a>
+<a id="session-datahistory-changed--emit"></a>
 
-#### `session-data/opened` — parallel
+#### `session-data/history-changed` — emit
 
-Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it. The open awaits every listener; a listener failure is logged and does not fail the open. Write opens do not emit it.
+The readable history of Sessions changed without an append: older events lost their content in memory, or became complete again. A consumer that shows or caches older events reads them again.
 
 ```ts cordis-catalog
 /**
- * Stored Session data opened for reading, after its log passed validation
- * and its stored states were restored, and before `open` returns it. The
- * open awaits every listener; a listener failure is logged and does not
- * fail the open. Write opens do not emit it.
- * @param data - the opened read-only data, which no reader holds yet.
- * @mode parallel
+ * The readable history of Sessions changed without an append: older events
+ * lost their content in memory, or became complete again. A consumer that
+ * shows or caches older events reads them again.
+ * @param sessionId - the affected Session, or undefined when any stored Session may be affected.
+ * @mode emit
  */
-'session-data/opened'(data: ReadonlySessionData): Promise<void> | void
+'session-data/history-changed'(sessionId: SessionId | undefined): void
 ```
+
+Types: [SessionId](core.md)
 
 Source: [`packages/core/session-data/src/data.ts`](../../packages/core/session-data/src/data.ts)
 

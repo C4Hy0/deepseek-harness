@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
-import { zstdDecompressSync } from 'node:zlib'
+import { crc32, zstdDecompressSync } from 'node:zlib'
 import pLimit, { type LimitFunction } from 'p-limit'
 import {
   SessionPersistence, SessionFormatUnsupportedError,
@@ -35,8 +35,10 @@ import {
   type SessionPersistenceRevision as PersistenceRevision,
   type SessionDeletionReservation, type SessionPersistenceCapabilities,
   type SessionPersistenceReserveDeletionOptions,
+  type SavedReducedLog, type SessionLogReducer, type SessionLogReducerRegistration, type StoredLogPosition,
 } from '@deepseek-ai/dsh-session-persistence'
-import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
+import { ReducedLogs, scanZstdFramesFrom } from './reduced-logs.ts'
+import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState, type StoredLogView } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { isDeletionResidue, JsonlSessionDeletionReservation, type JsonlDeletionOwner } from './deletion.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -154,6 +156,8 @@ interface StoredLogBase extends FrozenStoredEvents {
 /** A decoded current generation that is already durable. */
 interface CurrentStoredLog extends StoredLogBase {
   readonly status: 'current'
+  /** The file's bytes, computed only while a log reducer is registered and the file holds no torn tail. */
+  readonly position?: StoredLogPosition | undefined
 }
 
 /** A migrated historical generation retained until an explicit write open publishes it. */
@@ -344,6 +348,18 @@ function waitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<
   })
 }
 
+/** Refuse a saved reduced prefix whose position does not name the first bytes of the stored file. */
+function assertSavedPrefix(buffer: Buffer, { position }: SavedReducedLog): void {
+  if (position.byteLength > buffer.byteLength || crc32(buffer.subarray(0, position.byteLength)) !== position.checksum) {
+    throw /* plain-error: The caller discards the copy and decodes the stored log. */ new Error('its position does not match the stored file')
+  }
+}
+
+/** Put saved rows in place of the plaintext rows they stand for. */
+function withSavedRows(buffer: Buffer, { position, rows }: SavedReducedLog): Buffer {
+  return Buffer.concat([buffer.subarray(0, buffer.indexOf(0x0A) + 1), rows, buffer.subarray(position.byteLength)])
+}
+
 /**
  * JSONL Session persistence with historical-format migration.
  * Sessions materialize lazily: a created session is
@@ -377,6 +393,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private listedHeaders = new Map<string, ListedHeader>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  /** What handles return while a log reducer is registered. */
+  private readonly reducedLogs: ReducedLogs<StoredLog>
   /** Bookkeeping that deletion reservations update when they end. */
   private readonly deletionOwner: JsonlDeletionOwner = {
     endReservation: async (id, lease) => {
@@ -389,6 +407,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     },
     forgetDeleted: (id, dir) => {
       this.coldLogMemo.delete(id)
+      this.reducedLogs.forget(id, true)
       for (const path of this.listedHeaders.keys()) {
         if (dirname(path) === dir) this.listedHeaders.delete(path)
       }
@@ -419,6 +438,18 @@ export class JsonlSessionPersistence extends SessionPersistence {
     this.root = root
     this.compression = config.compression ?? DEFAULT_COMPRESSION
     this.listLimit = pLimit(config.listConcurrency ?? DEFAULT_LIST_CONCURRENCY)
+    this.reducedLogs = new ReducedLogs<StoredLog>({
+      root: this.root,
+      compression: this.compression,
+      revisionOf: async path => fileRevision(await stat(path, { bigint: true })),
+      decodeSaved: async (path, id, saved, signal) => {
+        const { bytes, identity } = await readStableJsonlFile(path, signal)
+        return this.decodeStoredLog(path, id, bytes, fileRevision(identity), signal, saved)
+      },
+      freeze: events => freezeStoredEvents([...events]),
+      writerOf: id => this.tracker.writerOf(id),
+      warn: (message) => { ctx.logger.warn(`${name}: ${message}`) },
+    })
     this.generationFormat = {
       currentVersion: sessionFormatCatalog.currentVersion,
       encodeHeader: (header, inheritedEventCount) =>
@@ -563,16 +594,17 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (access === 'read') await this.tracker.closeCompletion(id)
     options?.signal?.throwIfAborted()
     const pending = this.tracker.pendingOf(id)
+    const view: StoredLogView = options?.complete === true ? 'complete' : access
     if (access === 'read') {
       if (pending !== undefined) {
         return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', { cursor: 0, materialized: false, inheritedEventCount: pending.inheritedEventCount }))
       }
       let stored: StoredLog
       try {
-        stored = await this.requireStoredLog(id, options?.signal)
+        stored = await this.requireServedLog(id, view, options?.signal)
       } catch (error: unknown) {
         if (!(error instanceof JsonlGenerationSourceChangedError)) throw error
-        stored = await this.requireStoredLog(id, options?.signal)
+        stored = await this.requireServedLog(id, view, options?.signal)
       }
       let state: StorageHandleState
       if (stored.status === 'prepared') {
@@ -580,6 +612,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
           cursor: 0,
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
+          complete: view === 'complete',
           primed: stored,
         }
       } else {
@@ -587,6 +620,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
           cursor: 0,
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
+          complete: view === 'complete',
         }
       }
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'read', state))
@@ -599,7 +633,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const resolved = await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
-      const prepared = await this.requireStoredLog(id, options?.signal)
+      const prepared = await this.requireServedLog(id, view, options?.signal)
       options?.signal?.throwIfAborted()
       let stored: CurrentStoredLog
       if (prepared.status === 'prepared') {
@@ -614,6 +648,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         tornTruncateTo: stored.tornTruncateTo,
         recoveredTail: stored.recoveredTail,
         inheritedEventCount: stored.inheritedEventCount,
+        complete: view === 'complete',
         primed: stored,
       }, lease))
     } catch (error) {
@@ -691,9 +726,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       options?.signal?.throwIfAborted()
       return {
         ...metadata,
-        revision: selected.sourceVersion < SESSION_FORMAT_VERSION
+        revision: this.servedRevision(selected.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
-          : fileRevision(identity),
+          : fileRevision(identity)),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: selected.sourcePath },
       }
@@ -728,9 +763,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
         // Detached from the header the listing cache retains.
         header: { ...artifact.header },
         formatStatus: artifact.formatStatus,
-        revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
+        revision: this.servedRevision(artifact.sourceVersion < SESSION_FORMAT_VERSION
           ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${corpusRevision}`)
-          : fileRevision(identity),
+          : fileRevision(identity)),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: artifact.path },
       })
@@ -744,6 +779,45 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   override releaseDecodedLog(id: SessionId): void {
     this.coldLogMemo.delete(id)
+    this.reducedLogs.forget(id)
+    this.tracker.writerOf(id)?.releasePrimed()
+  }
+
+  override registerLogReducer(reducer: SessionLogReducer): SessionLogReducerRegistration {
+    let registered!: ReturnType<ReducedLogs<StoredLog>['register']>
+    const dispose = this.ctx.effect(() => {
+      registered = this.reducedLogs.register(reducer)
+      return () => { registered.release() }
+    }, 'sessionPersistence.registerLogReducer()')
+    const { position, encodeRows, readable } = registered
+    return { position, encodeRows, readable, dispose: async () => { await dispose() } }
+  }
+
+  /** The revision readers of one stored file observe; see {@link registerLogReducer}. */
+  private servedRevision(revision: PersistenceRevision): PersistenceRevision {
+    return brandString<PersistenceRevision>(this.reducedLogs.revision(revision))
+  }
+
+  /** Resolve one stored log as `view` receives it, refusing loudly when the artifact is absent. */
+  private async requireServedLog(id: SessionId, view: StoredLogView, signal?: AbortSignal): Promise<StoredLog> {
+    if (view === 'complete' || !this.reducedLogs.active) return this.requireStoredLog(id, signal)
+    await this.tracker.closeCompletion(id)
+    const selected = await this.findLog(id, signal)
+    const path = selected?.sourceVersion === SESSION_FORMAT_VERSION ? selected.sourcePath : undefined
+    return this.reducedLogs.serve(path, id, view, () => this.requireStoredLog(id, signal), signal)
+  }
+
+  /**
+   * Read one stored log for an open handle.
+   * @param path - the artifact to read.
+   * @param expectedId - the session identity the artifact must carry.
+   * @param view - who receives the log.
+   * @param signal - optional cancellation.
+   * @returns the validated log, reduced when `view` and the registered reducer say so.
+   */
+  async serveStoredLog(path: string, expectedId: SessionId, view: StoredLogView, signal?: AbortSignal): Promise<StoredLog> {
+    const complete = (): Promise<CurrentStoredLog> => this.readStoredLog(path, expectedId, signal)
+    return view === 'complete' ? complete() : this.reducedLogs.serve(path, expectedId, view, complete, signal)
   }
 
   /**
@@ -1057,14 +1131,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
   }
 
-  /** Decode and memoize one already-stable current physical snapshot. */
+  /** Decode one already-stable current physical snapshot; a complete one is memoized, a `saved` prefix replaces its rows. */
   private async decodeStoredLog(
     path: string,
     expectedId: SessionId,
     buffer: Buffer,
     revision: PersistenceRevision,
     signal?: AbortSignal,
+    saved?: SavedReducedLog,
   ): Promise<CurrentStoredLog> {
+    if (saved !== undefined) assertSavedPrefix(buffer, saved)
     let parsed: {
       meta: SessionHeader
       inheritedEventCount: SessionLogOffsetType
@@ -1074,16 +1150,17 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal)
+        parsed = await this.readZstdPrefix(buffer, signal, saved)
       } else {
         signal?.throwIfAborted()
-        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer)
+        const text = saved === undefined ? buffer : withSavedRows(buffer, saved)
+        const { meta, inheritedEventCount, events, committedBytes } = scanLog(text)
         signal?.throwIfAborted()
         parsed = {
           meta,
           inheritedEventCount,
           events,
-          tornTruncateTo: committedBytes < buffer.byteLength ? committedBytes : undefined,
+          tornTruncateTo: committedBytes < text.byteLength ? committedBytes + buffer.byteLength - text.byteLength : undefined,
           // A torn raw tail is one incomplete JSONL line; it holds no complete
           // record to recover.
           recoveredTail: [],
@@ -1101,6 +1178,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       throw new SessionPersistenceCorruptionError(`session "${expectedId}": stored log is corrupt: ${String(error)} (raw log: ${path})`, { cause: error })
     }
     signal?.throwIfAborted()
+    if (saved !== undefined && parsed.events.length < saved.position.eventCount) {
+      throw /* plain-error: The caller discards the copy and decodes the stored log. */ new Error('its rows hold fewer events than its position names')
+    }
     await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, parsed.meta, expectedId, signal)
     signal?.throwIfAborted()
     assertStoredId(expectedId, parsed.meta)
@@ -1112,8 +1192,11 @@ export class JsonlSessionPersistence extends SessionPersistence {
       ...rest,
       ...freezeStoredEvents(events),
       revision,
+      position: saved === undefined && this.reducedLogs.active && parsed.tornTruncateTo === undefined
+        ? { eventCount: events.length, byteLength: buffer.byteLength, checksum: crc32(buffer) }
+        : undefined,
     }
-    this.memoizeStoredLog(expectedId, stored)
+    if (saved === undefined) this.memoizeStoredLog(expectedId, stored)
     return stored
   }
 
@@ -1242,6 +1325,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
+    saved?: SavedReducedLog,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1250,7 +1334,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
     recoveredTail: SessionEvent[]
   }> {
     signal?.throwIfAborted()
-    const { frames, tornStart } = scanZstdFrames(buffer)
+    const { frames, tornStart } = saved === undefined
+      ? scanZstdFrames(buffer) : scanZstdFramesFrom(buffer, saved.position.byteLength)
     signal?.throwIfAborted()
     if (frames.length === 0) throw new Error('empty or header-less Zstandard session log')
 
@@ -1265,6 +1350,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       if (headerFrame.done) throw new Error('empty or header-less Zstandard session log')
       assertZstdHeaderFrame(headerFrame.value)
       const scanner = new SessionLogScanner(headerFrame.value)
+      if (saved !== undefined) scanner.write(saved.rows)
 
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {

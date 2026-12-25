@@ -9,7 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ZodType } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { Session, SessionEvent, SessionHeader, SessionSeqCursor } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionHistoryReduction, SessionSeqCursor } from '@deepseek-ai/dsh-session'
 import type {
   ReadonlySessionData,
   SessionStateEntry,
@@ -224,13 +224,7 @@ export class SessionStateRegistry {
       if (cell === undefined) {
         // Late build mid-stream: fold history before this event (seq = log
         // index, so the prefix slice is exact), then apply this event below.
-        cell = this.buildCell(
-          entry.def,
-          view.header,
-          view.inheritedEventCount,
-          // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-          view.snapshotEvents(SessionLogOffset(0), SessionLogOffset(event.seq)),
-        )
+        cell = this.buildCell(entry.def, view, SessionLogOffset(event.seq))
         entry.cells.set(view, cell)
       } else {
         this.advanceCell(
@@ -329,8 +323,10 @@ export class SessionStateRegistry {
   restoreFromCheckpoint(data: Session | ReadonlySessionData, rows: SessionStoredStateRows): void {
     const view = viewOf(data)
     const end = cursorBefore(view.seq)
+    // A row older than the removed content would have to fold events that no longer carry it.
+    const complete = cursorBefore(view.reduction?.historyStart ?? SessionLogOffset(0))
     for (const { entry, state, seq } of this.decodeRows(rows, undefined)) {
-      if (seq > end) continue
+      if (seq > end || seq < complete) continue
       const cell = entry.cells.get(view)
       /* v8 ignore next -- providers restore before any read or event builds a cell for the opened data. */
       if (cell !== undefined && cell.observedSeq > seq) continue
@@ -350,18 +346,21 @@ export class SessionStateRegistry {
       if (selected !== undefined && !selected.has(key)) continue
       const entry = this.entries.get(key)
       if (entry === undefined || entry.refs === 0) continue
-      const { stateSchema } = entry.def
-      if (stateSchema === undefined || row.ver !== entry.def.stateVersion) continue
-      let state: unknown
-      try {
-        state = stateSchema.parse(row.val)
-      } catch {
-        // A row the generation's schema rejects is unusable; its key folds from `init`.
-        continue
-      }
-      decoded.push({ entry, state, seq: row.seq })
+      const parsed = this.decodeRow(entry.def, row)
+      if (parsed !== undefined) decoded.push({ entry, state: parsed.state, seq: row.seq })
     }
     return decoded
+  }
+
+  /** Parse one stored row under a definition's version and schema; undefined when either rejects it. */
+  private decodeRow(def: ErasedStateDefinition, row: SessionStoredStateRows[string]): { readonly state: unknown } | undefined {
+    if (def.stateSchema === undefined || row.ver !== def.stateVersion) return undefined
+    try {
+      return { state: def.stateSchema.parse(row.val) }
+    } catch {
+      // A row the generation's schema rejects is unusable; its key folds from `init`.
+      return undefined
+    }
   }
 
   /** Read one generation for `view`; see {@link getState}. A released generation is read without advancing. */
@@ -373,16 +372,14 @@ export class SessionStateRegistry {
     return cell.failure === undefined ? { value: cell.state, meta } : { value: cell.state, meta, error: cell.failure.error }
   }
 
-  /** Fold one generation from init over `events`, producing a cell watermarked at the last accepted event. */
-  private buildCell(
-    def: ErasedStateDefinition,
-    header: SessionHeader,
-    inheritedEventCount: SessionLogOffset,
-    events: readonly SessionEvent[],
-  ): StateCell {
-    let state = def.init(header, inheritedEventCount)
+  /** Start one generation's cell for `view` and fold it through the events below `end`, watermarked at the last accepted one. */
+  private buildCell(def: ErasedStateDefinition, view: ReadonlySessionData, end: SessionLogOffset): StateCell {
+    const { reduction } = view
+    if (reduction !== undefined) return this.buildReducedCell(def, view, reduction, cursorBefore(end))
+    let state = def.init(view.header, view.inheritedEventCount)
     let observedSeq: SessionSeqCursor = -1
-    for (const event of events) {
+    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+    for (const event of view.snapshotEvents(SessionLogOffset(0), end)) {
       try {
         state = def.apply(state, event)
       } catch (error: unknown) {
@@ -393,17 +390,32 @@ export class SessionStateRegistry {
     return { state, observedSeq }
   }
 
+  /** Start a cell over reduced data from the state its reduction carries, or from `init` when it carries no usable one. */
+  private buildReducedCell(
+    def: ErasedStateDefinition,
+    view: ReadonlySessionData,
+    reduction: SessionHistoryReduction,
+    throughSeq: SessionSeqCursor,
+  ): StateCell {
+    const row = Object.hasOwn(reduction.states, def.key) ? reduction.states[def.key] : undefined
+    if (row !== undefined) {
+      const parsed = this.decodeRow(def, row)
+      if (parsed !== undefined) {
+        const cell: StateCell = { state: parsed.state, observedSeq: row.seq }
+        this.advanceCell(def, cell, view, throughSeq)
+        return cell
+      }
+    }
+    const cell: StateCell = { state: def.init(view.header, view.inheritedEventCount), observedSeq: -1 }
+    this.advanceCell(def, cell, view, throughSeq)
+    return cell
+  }
+
   /** Read (or lazily build, folding the full in-memory log) one generation's cell. */
   private cellFor(entry: StateEntry, view: ReadonlySessionData): StateCell {
     let cell = entry.cells.get(view)
     if (cell === undefined) {
-      cell = this.buildCell(
-        entry.def,
-        view.header,
-        view.inheritedEventCount,
-        // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-        view.snapshotEvents(),
-      )
+      cell = this.buildCell(entry.def, view, view.seq)
       entry.cells.set(view, cell)
     } else {
       this.advanceCell(entry.def, cell, view, cursorBefore(view.seq))
@@ -419,9 +431,20 @@ export class SessionStateRegistry {
     throughSeq: SessionSeqCursor,
   ): void {
     if (cell.failure !== undefined || cell.observedSeq >= throughSeq) return
+    let history: readonly SessionEvent[] = []
+    const { reduction } = view
+    // Removed content would fold to a wrong state, so such a key folds the stored events instead.
+    if (reduction !== undefined && cell.observedSeq + 1 < reduction.historyStart && !reduction.foldableStates.includes(def.key)) {
+      try {
+        history = reduction.readCompleteHistory()
+      } catch (error: unknown) {
+        cell.failure = { error }
+        return
+      }
+    }
     for (let seq = cell.observedSeq + 1; seq <= throughSeq; seq++) {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const event = view.eventAt(SessionSeq(seq))
+      const event = history[seq] ?? view.eventAt(SessionSeq(seq))
       /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
       if (event === undefined || event.seq !== seq) {
         throw new HarnessError(`session state ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`, SESSION_STATE_LOG_GAP)

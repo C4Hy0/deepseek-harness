@@ -52,7 +52,15 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 每一次日志读写都流经返回的 `SessionHandle`；不存在按 id 寻址的 append 或 load 方法。`handle.read(offset?, length?)` 返回 `{ eventState, events }`：外层 slice 属于调用方，`eventState` 则区分由调用方独占的 `detached` 事件图与可能同时位于后端缓存中的 `shared-frozen` 事件图。该状态由生成方确定，即使切片为空也会保留。两种状态都能直接接管而无需复制；需要可变事件的消费方必须先克隆事件。读取绝不包含撕裂尾部，同一句柄上的重复读取绝不会观察到比先前读取更旧的状态，写句柄也能读到自己成功的 append。`handle.append(events)` 追加一个连续批次，其第一个 `seq` 等于已存储 next-seq；完成时的持久化是尽力而为的——批次被接受、有序，并对同一后端实例上的读取可见，只有完成的 `flush` 才承诺它在崩溃后依然存在（交付的 JSONL 后端恰好会立即持久化每个批次）。`handle.flush()` 是持久性屏障，同时把空的已创建会话实体化，使其可被持久列出。`handle.close()` 幂等且不可取消：读句柄释放本地资源；写句柄完成待处理的持久化并释放写所有权。一旦某次 `append` 或 `flush` 完成，其后在同一后端实例上开始的读取——无论经由任何句柄，还是经由 `stat`/`list`——至少能观察到该前缀。
 
-`releaseDecodedLog(id)` 丢弃后端可能为重复读取而保留在内存中的一份已存储日志的解码副本。它从不触及已存储文件、打开的句柄或修订号；下一次读取会重新解码日志。基类实现不执行任何操作，适用于不保留此类副本的后端。
+`releaseDecodedLog(id)` 丢弃后端或其打开的写句柄可能为重复读取而保留在内存中的一份已存储日志的解码副本。它从不触及已存储文件或修订号；下一次读取会重新解码日志。基类实现不执行任何操作，适用于不保留此类副本的后端。
+
+<a id="reduce-logs"></a>
+
+### 精简日志
+
+`registerLogReducer(reducer)` 让一个插件从句柄返回的内容中移除较早事件的内容，而已存储日志保持完整。此后 `read` 句柄返回精简日志。`write` 句柄只有在精简器提供适合它的已保存副本时才返回精简日志。`reducer.load` 提供某个已存储前缀的此类副本；只有当其事件数、字节长度和 CRC-32 与已存储字节一致且合并后的日志有效时，后端才使用它，否则调用 `reducer.discard`。`reducer.reduce` 为读取方精简完整日志。缺少内容时，读取结果带有 `reduction`。`open(id, access, { complete: true })` 在任何情况下都返回完整事件，供分叉等延续已存储历史的操作使用。注册精简器期间 revision 不同，因此以它为键的缓存会重新加载。
+
+该注册属于调用方上下文，并提供 `position(id)`、`encodeRows(events)` 和 `readable(header, reduction)` 用于生成副本。基类实现返回 undefined：后端始终返回完整日志，SQLite 后端即是如此。
 
 ### 所有权与可见性
 

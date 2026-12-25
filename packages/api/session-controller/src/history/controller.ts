@@ -135,7 +135,8 @@ export class HistoryController {
       const records: SessionHistoryRecord[] = []
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       const events = observation.events
-      for (let index = throughSeq; index > afterSeq; index--) {
+      const oldest = Math.max(afterSeq + 1, observation.data.reduction?.historyStart ?? 0)
+      for (let index = throughSeq; index >= oldest; index--) {
         const event = events[index] as SessionEvent
         if (event.type !== 'assistant/message' || !isAppendSurfaceEvent(event)) continue
         if (records.length === maxMessages) return { records, truncated: true }
@@ -226,6 +227,7 @@ export function history(observation: SessionObservation, request: Omit<SessionPa
     request.maxMessages,
     cursor,
     request.turnWindow,
+    observation.data.reduction?.historyStart,
   )
   return { cursor, records: pageRecords(page.events), hasMore: page.hasMore }
 }

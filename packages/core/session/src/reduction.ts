@@ -1,0 +1,39 @@
+/**
+ * What a reader knows about a log whose older events lost their content.
+ * @module @deepseek-ai/dsh-session/reduction
+ */
+
+import type { SessionEvent, SessionLogOffset, SessionSeqCursor } from './types.ts'
+
+/**
+ * Facts that accompany a reduced log: a copy of a stored log in which events
+ * below {@link historyStart} keep their seq, type, time, and structure but may
+ * have lost their content. Such a copy passes the same validation as the
+ * stored log and folds to the same surface. The stored log stays complete.
+ */
+export interface SessionLogReduction {
+  /** Seq from which every event is complete; readers do not offer older events as history. */
+  readonly historyStart: SessionLogOffset
+  /** States folded over the complete log, by state key, for folds that need removed content. */
+  readonly states: Readonly<Record<string, {
+    /** The definition's `stateVersion` when the state was taken. */
+    readonly ver: number
+    /** Seq of the last event folded into the state; at least the one before {@link historyStart}. */
+    readonly seq: SessionSeqCursor
+    readonly val: unknown
+  }>>
+  /** Keys of unversioned states that fold to the same value over the reduced events. */
+  readonly foldableStates: readonly string[]
+}
+
+/** A {@link SessionLogReduction} together with access to the complete stored events. */
+export interface SessionHistoryReduction extends SessionLogReduction {
+  /**
+   * Read the stored events below `historyStart` synchronously, for a state
+   * that needs their content and has no usable value in `states`. Blocks the
+   * event loop while the log is decoded.
+   * @returns the complete events from seq 0 up to `historyStart`.
+   * @throws when storage cannot be read.
+   */
+  readCompleteHistory(): readonly SessionEvent[]
+}

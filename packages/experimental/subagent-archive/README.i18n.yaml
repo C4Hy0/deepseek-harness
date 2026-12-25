@@ -1,0 +1,55 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/subagent-archive/README.md
+/:
+  en: 9fc6a579140c166c
+  zh: ac5a0e717dcb528a
+/deepseek-ai-dsh-subagent-archive:
+  en: 5ff934b0a597ed1a
+  zh: 27d29947519d66e3
+/deepseek-ai-dsh-subagent-archive/summary:
+  en: fb6d4800c60b4f55
+  zh: 32df6b702fa904a4
+/deepseek-ai-dsh-subagent-archive/table-of-contents:
+  en: 3460b3e585e0c020
+  zh: 0230b5c949979684
+/deepseek-ai-dsh-subagent-archive/use-this-package:
+  en: 3d70bda784413136
+  zh: 9497f8ae98ac0780
+/deepseek-ai-dsh-subagent-archive/use-this-package/what-archiving-does:
+  en: a295496369ab5957
+  zh: 15b266a8b272601f
+/deepseek-ai-dsh-subagent-archive/use-this-package/remote-methods:
+  en: 3b86959d21210663
+  zh: 875cda2ec6a60b9f
+/deepseek-ai-dsh-subagent-archive/understand-the-implementation:
+  en: 42b15ac6321706aa
+  zh: 6eb78656420aa552
+/deepseek-ai-dsh-subagent-archive/understand-the-implementation/names-in-the-stored-log:
+  en: d87cc4e6e55a2eef
+  zh: ad6266f74cd276e1
+/deepseek-ai-dsh-subagent-archive/understand-the-implementation/modules:
+  en: 35c089c2da8298a5
+  zh: 7ba3ff4ce7a77aa9
+/deepseek-ai-dsh-subagent-archive/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results:
+  en: 45784fc19cb1e45f
+  zh: 9dd44b209e06efcd
+/deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results/what-the-model-sees:
+  en: a440fa5ae329b118
+  zh: af55f62f71cb8691
+/deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results/token-effect:
+  en: cf2bc29db5106b43
+  zh: 0715b0d15a02c293
+/deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results/kv-cache-effect:
+  en: 05d5e88eb770ab95
+  zh: d78ae79cefb3e00d
+/deepseek-ai-dsh-subagent-archive/known-limitations-and-deferred-work:
+  en: ed5d664d4c43d433
+  zh: 0d20ce8fc44eb752
+/deepseek-ai-dsh-subagent-archive/known-limitations-and-deferred-work/dev-note:
+  en: 88e1a5b0b237fb6c
+  zh: 77cfdb20ac0343d2

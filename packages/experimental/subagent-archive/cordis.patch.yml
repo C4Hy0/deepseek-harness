@@ -1,0 +1,4 @@
+# Opt-in archiving of subagents: a host row that records it and its browser half.
+- insert:
+    - id: subagent-archive
+      name: '@deepseek-ai/dsh-subagent-archive'

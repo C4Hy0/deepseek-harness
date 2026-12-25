@@ -1352,6 +1352,7 @@ describe('web e2e: plugin manager', () => {
       ['@deepseek-ai/dsh-experimental-badge-skill-bundle', 'false'],
       ['@deepseek-ai/dsh-session-auto-resume', 'false'],
       ['@deepseek-ai/dsh-sparse-session', 'false'],
+      ['@deepseek-ai/dsh-subagent-archive', 'false'],
       ['@deepseek-ai/dsh-subagent-codex', 'false'],
       ['@deepseek-ai/dsh-subagent-claude-code', 'false'],
     ])

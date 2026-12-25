@@ -23,6 +23,8 @@ The bundle folds the records into the `subagentCatalogPresentation` projection. 
 
 A name shown by a listed child, or claimed by one that is starting, is never given to another. A restored child whose name was taken meanwhile is shown under a numbered variant that its `restored` record names. Archiving takes the lock that serializes a child's restoration and message delivery, and is refused while the child or one of its descendants is live.
 
+The user archives through Remote methods, and an agent through `archive_agent`, `list_archived_agents`, and `restore_agent`. Both use the same operations, so the rules above hold for both. The tools add only ownership: they walk the stored catalogs from the calling agent and act on nothing outside that walk. An agent thus manages its children and what they created, but never itself, its creator, a sibling, or another tree. They write only to live Sessions and open none, because an agent must not wake another agent as a side effect of tidying a list.
+
 ## Alternatives considered
 
 **Store the duplicate name.** Validation rejects the log, in this release and in every earlier one. Relaxing the rule in new releases leaves a log that older ones cannot open.
@@ -33,6 +35,10 @@ A name shown by a listed child, or claimed by one that is starting, is never giv
 
 **Keep the archive outside the log.** A storage domain leaves the log unchanged, but a copied or imported Session loses its archive, and `list_agents` would depend on state that no replay reconstructs.
 
+**Address archived subagents by name in `restore_agent`.** Several archived subagents can have had the same name, so the tool takes the id that the other two tools return.
+
+**Show archived subagents in `list_agents`.** One tool fewer, but every listing would again carry the rows that archiving removed.
+
 **Delete the child's Session.** The parent's catalog entry would remain and report a missing child, its name would stay taken, and the history would be lost.
 
 **Fold the records in `dsh-subagent` itself.** Archived entries would stay hidden after the bundle is switched off, and a release package would interpret an experimental record.
@@ -42,11 +48,12 @@ A name shown by a listed child, or claimed by one that is starting, is never giv
 - **One contradiction remains while the bundle is off.** Shown names then revert to stored ones, so `worker` means the archived child and its successor is `worker-2`. Messages in the conversation that mention `worker` meant the successor. No stored form avoids this, because the log may hold `worker` only once and the archived child already does.
 - A Host that stops between the catalog event and the `named` record shows the new child under its stored name. Both events are appended in the same task and normally reach storage in one batch.
 - Default names (`agent-N`) keep avoiding every stored name, so they are not reused.
-- A child of a stored subagent can be archived only while that subagent is live.
+- A child of a stored subagent can be archived only while that subagent is live, by the user as well as by an agent.
+- The tools cost their schemas in every request while the bundle is on.
 
 ## Testing
 
-The Host spec creates, archives, and restores subagents over JSONL storage and reopens the same log with and without the bundle. It covers concurrent creation, restoration during creation, a stop between the two records, a fork, and names at the length limit. The Web test uses the controls in a browser.
+The Host spec creates, archives, and restores subagents over JSONL storage and reopens the same log with and without the bundle. It covers concurrent creation, restoration during creation, a stop between the two records, a fork, and names at the length limit. A second Host spec calls the tools as the root, as a subagent, and as an agent of another tree. The Web test uses the controls in a browser.
 
 ## Related
 

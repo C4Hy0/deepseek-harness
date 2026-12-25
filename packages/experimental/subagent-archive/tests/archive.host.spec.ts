@@ -26,12 +26,12 @@ afterEach(async () => {
 const signal = new AbortController().signal
 const PARENT = SessionId('parent')
 
-/** Answers at once, except to a task that contains `hang`, whose turn stays open until it is cancelled. */
+/** Answers at once, except to an agent whose task contains `hang`, whose turn stays open until it is cancelled. */
 class Replies extends MockAdapter {
   constructor() { super([]) }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    if (!JSON.stringify(options.messages.at(-1)).includes('hang')) {
+    if (!JSON.stringify(options.messages).includes('hang')) {
       yield* textResponse('done')
       return
     }

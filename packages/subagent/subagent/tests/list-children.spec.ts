@@ -178,10 +178,10 @@ describe('direct-child catalog reader', () => {
       wire: { viewSchema: z.any(), view: (state: SubagentCatalogPresentation) => state },
     })
     const cached = vi.spyOn(ctx.sessionProjections, 'getProjectionsFromCache')
-      .mockReturnValueOnce({ asOfSeq: 0, values: { subagentCatalog: [] }, meta: {} })
+      .mockReturnValueOnce({ asOfSeq: SessionSeq(0), values: { subagentCatalog: [] }, meta: {} })
     expect(await listChildren(ctx, id)).toMatchObject([{ id: 'stored-child', name: 'shown' }])
     cached.mockReturnValueOnce({
-      asOfSeq: 0, meta: {},
+      asOfSeq: SessionSeq(0), meta: {},
       values: {
         subagentCatalog: [child('kept'), child('gone')],
         subagentCatalogPresentation: { archived: [brandString<SessionId>('gone')], names: {} },

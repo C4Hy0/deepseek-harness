@@ -256,7 +256,7 @@ describe('Session history and Web follow', () => {
       retain: vi.fn(),
       data: attached.readonlyView(),
       [Symbol.dispose]: vi.fn(),
-    } as unknown as SessionObservation)
+    } as never)
     await expect(opening).resolves.toMatchObject({
       done: false,
       value: {
@@ -490,7 +490,7 @@ describe('Session history and Web follow', () => {
       source: 'prepared', header: meta, events: [], cursor: -1, data: {},
       projections: { asOfSeq: -1, values: {} },
       retain: vi.fn(), [Symbol.dispose]: disposePromotion,
-    } as unknown as SessionObservation
+    } as never as SessionObservation
     const source = {
       ...promotion,
       retain: () => promotion,

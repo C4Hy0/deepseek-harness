@@ -1,7 +1,7 @@
 /**
  * The bundle's shipped patch composes through the profile patch path and the
  * Loader over real Session storage: the configured directory resolves under the
- * DSH home, defaults apply, and a resumed Session releases its older events.
+ * DSH home, defaults apply, and a stored Session opens without its older history.
  */
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,7 +18,6 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionStore from '@deepseek-ai/dsh-session-store'
-import { isOffloaded } from '../src/cold-payloads.ts'
 import * as SparseSession from '../src/index.ts'
 
 const PACKAGE_DIR = fileURLToPath(new URL('..', import.meta.url))
@@ -80,17 +79,17 @@ async function enter(ctx: Context, mode: 'create' | 'restore'): Promise<{ sessio
   return { session, close: async () => { await ctx.sessions.flush(session); detach(); await data.close() } }
 }
 
-it('mounts from the shipped patch with its defaults and releases the older events of a resumed Session', async () => {
+it('mounts from the shipped patch, hides the older history of a stored Session, and saves its copy under the DSH home', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-sparse-session-home-'))
   cleanups.push(() => rm(home, { recursive: true, force: true }))
   vi.stubEnv('DSH_HOME', home)
 
   const plain = await boot(home, false)
   const created = await enter(plain, 'create')
-  for (let turn = 1; turn <= 200; turn++) {
+  for (let turn = 1; turn <= 3; turn++) {
     created.session.append('turn/start', { turn })
     created.session.append('user/message', createUserMessage({
-      content: [{ type: 'text', text: `prompt ${String(turn)} ${'x'.repeat(300)}` }], source: { kind: 'user' },
+      content: [{ type: 'text', text: `prompt ${String(turn)}` }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
     created.session.append('turn/end', { turn, reason: { kind: 'completed' } })
   }
@@ -98,23 +97,19 @@ it('mounts from the shipped patch with its defaults and releases the older event
   const [startSeq] = nodes
   const endSeq = nodes.at(-1)
   if (startSeq === undefined || endSeq === undefined) throw new Error('the Session has prompts')
-  created.session.append('user/message', createUserMessage({
+  const summary = created.session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' },
   }), { surfaceOp: { op: 'replace', startSeq, endSeq }, sourceEventSeqs: nodes })
-  const original = await created.session.readEvents()
   await created.close()
   await plain.fiber.dispose()
 
   const sparse = await boot(home, true)
+  const opened = await sparse.sessionData.open(SessionId('composed'), { mode: 'read' })
+  expect(opened.reduction?.historyStart).toBe(summary.seq)
+  expect(JSON.stringify(await opened.readEvents())).not.toContain('prompt 1')
+  await vi.waitFor(async () => { expect(await readdir(join(home, 'cache', 'sparse-session'))).toHaveLength(1) })
   const { session, close } = await enter(sparse, 'restore')
-  await vi.waitFor(async () => {
-    const events = await session.readEvents()
-    const recent = events.length - 256
-    // By default the small Turn boundary payloads and the latest 256 events stay in memory.
-    expect(events.filter(isOffloaded).map(event => event.seq)).toEqual(nodes.filter(seq => seq < recent))
-  }, { timeout: 10_000 })
-  expect(await readdir(join(home, 'cache', 'sparse-session'))).toEqual([])
-  expect((await session.readEvents()).slice(0, original.length)).toEqual(original)
+  await vi.waitFor(() => { expect(session.readonlyView().reduction?.historyStart).toBe(summary.seq) }, { timeout: 10_000 })
   await close()
 }, 30_000)
 

@@ -1,6 +1,7 @@
-# Optional offloading of Session events that no Agent context uses. Shipped
-# profiles do not include this layer; the Config schema supplies every other
-# default. The directory holds private temporary files, never Session logs.
+# Optional sparse Sessions: only the history an Agent's context uses is
+# available. Shipped profiles do not include this layer; the Config schema
+# supplies every other default. The directory holds reduced copies, never
+# Session logs.
 - insert:
     - id: sparse-session
       name: '@deepseek-ai/dsh-sparse-session'

@@ -29,11 +29,12 @@ export interface SessionLogReduction {
 /** A {@link SessionLogReduction} together with access to the complete stored events. */
 export interface SessionHistoryReduction extends SessionLogReduction {
   /**
-   * Read the stored events below `historyStart` synchronously, for a state
-   * that needs their content and has no usable value in `states`. Blocks the
-   * event loop while the log is decoded.
-   * @returns the complete events from seq 0 up to `historyStart`.
+   * Visit the complete stored events below `historyStart` synchronously, for
+   * states that need their content and have no usable value in `states`.
+   * Events are decoded one at a time and not kept; the event loop is blocked
+   * until the last one was visited.
+   * @param visit - receives the deeply frozen events from seq 0 on.
    * @throws when storage cannot be read.
    */
-  readCompleteHistory(): readonly SessionEvent[]
+  visitCompleteHistory(visit: (event: SessionEvent) => void): void
 }

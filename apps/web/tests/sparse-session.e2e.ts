@@ -12,6 +12,7 @@ import { chromium, type Browser, type Locator } from 'playwright'
 import { expect, it, onTestFailed, vi } from 'vitest'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import * as SparseSession from '../../../packages/experimental/sparse-session/src/index.ts'
 import { launchWebScaffold, seedSession, watchConsole } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot } from './support.ts'
 
@@ -116,3 +117,42 @@ it('hides older messages from an open page while it is on and shows them again o
     }
   }
 }, 240_000)
+
+it('says why a Session does not open above the memory limit, and opens it once the plugin is gone', async () => {
+  const scaffold = await launchWebScaffold({ profile: { packages: [] } })
+  let browser: Browser | undefined
+  try {
+    const { ctx } = scaffold
+    const sessionId = await seedSession(scaffold, longHistory(), 'sparse-limited-history')
+    const stored = await storedLog(scaffold.persistenceRoot, sessionId)
+    const directory = join(scaffold.persistenceRoot, '..', 'sparse-session-copies')
+    const plugin = await ctx.plugin(SparseSession, { directory, delayMs: 0, completeLogReuseMs: 0, maxDecodedLogBytes: 2000 })
+
+    browser = await chromium.launch()
+    const page = await newEnglishPage(browser)
+    const tripwire = watchConsole(page)
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-sparse-session-limit'))
+    await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+    await page.locator('[role="treeitem"]').first().click()
+    await page.locator('[role="treeitem"]').nth(1).click()
+    await page.getByText('memory limit of 2000 bytes of decoded log; raise maxDecodedLogBytes of the Sparse session plugin')
+      .first().waitFor({ timeout: 20_000 })
+    expect(await storedLog(scaffold.persistenceRoot, sessionId)).toEqual(stored)
+
+    await plugin.dispose()
+    await page.reload({ waitUntil: 'load' })
+    if (await page.getByText(prompt(TURNS).slice(0, 24)).count() === 0) await page.locator('[role="treeitem"]').nth(1).click()
+    await page.getByText(prompt(TURNS).slice(0, 24)).first().waitFor({ timeout: 20_000 })
+    // Opening resumes the Session, which appends to its log as it always does.
+    const [before = '', after = ''] = [stored, await storedLog(scaffold.persistenceRoot, sessionId)].map(files => Object.values(files)[0])
+    const bytes = Buffer.from(before, 'base64')
+    expect(Buffer.from(after, 'base64').subarray(0, bytes.length).equals(bytes)).toBe(true)
+    expect(tripwire.pageErrors).toEqual([])
+  } finally {
+    try {
+      await browser?.close()
+    } finally {
+      await scaffold.close()
+    }
+  }
+}, 180_000)

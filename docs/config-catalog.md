@@ -4912,6 +4912,8 @@ export interface Config {
   readonly delayMs: number
   /** Milliseconds a complete log decoded for a reader stays in memory, for an Agent that starts from it. */
   readonly completeLogReuseMs: number
+  /** Most bytes of decoded log text that opening one stored Session holds in memory. */
+  readonly maxDecodedLogBytes: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sparse-session -->

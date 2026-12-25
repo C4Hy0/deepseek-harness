@@ -11,7 +11,8 @@ import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-r
 import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
-import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionAlreadyOwnedError, SessionLogTooLargeError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -185,6 +186,18 @@ describe('ApiSession Agent lookup and recovery', () => {
     resume.mockRejectedValue(new Error('unrelated failure'))
     await expect(agents.resolveAgent(meta.id)).resolves.toMatchObject({
       error: { code: 'gateway/internal' },
+    })
+  })
+
+  it.each([
+    ['resume', new SessionLogTooLargeError(brandString<SessionId>('large'), { bytes: 1, advice: 'raise it' })],
+    ['observation before it', new SessionQueryError('too large; raise it', 'SESSION_QUERY_LOG_TOO_LARGE')],
+  ])('passes on what to do when the %s exceeds a memory limit', async (_case, failure) => {
+    const { ctx, agents } = await harness()
+    const meta = await storeSession(ctx, header('large'))
+    vi.spyOn(ctx.agents, 'resume').mockRejectedValue(failure)
+    await expect(agents.resolveAgent(meta.id)).resolves.toMatchObject({
+      error: { code: 'session/log-too-large', message: expect.stringContaining('raise it') as string, details: { sessionId: meta.id } },
     })
   })
 

@@ -7,6 +7,7 @@ import type { SessionEvent, SessionHeader, SessionId as SessionIdType } from '@d
 import type { SessionStateDefinition } from '@deepseek-ai/dsh-session-data'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionPersistence, {
+  SessionLogTooLargeError,
   SessionPersistenceCorruptionError,
   SessionPersistenceNotFoundError,
   type SessionPersistenceRevision,
@@ -695,6 +696,10 @@ describe('SessionObservationReader cold path', () => {
       code: 'SESSION_QUERY_CORRUPT_SESSION',
       message: `stored session "${meta.id}" is corrupt: stored prefix failed validation`,
     })
+    const limit = new SessionLogTooLargeError(meta.id, { bytes: 1024 * 1024, advice: 'raise it' })
+    hooks.readFailure = limit
+    await expect(reader.read(meta.id)).rejects.toMatchObject({ code: 'SESSION_QUERY_LOG_TOO_LARGE', message: limit.message, cause: limit })
+    expect(limit.message).toContain('limit of 1048576 bytes (1 MiB) of decoded log; raise it')
     hooks.readFailure = undefined
 
     hooks.statFailure = 'offline'

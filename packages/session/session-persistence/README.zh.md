@@ -58,6 +58,8 @@ await ctx.sessionPersistence.flush()                           // backend-wide d
 
 `registerLogReducer(reducer)` 让一个插件从句柄返回的内容中移除较早事件的内容，而已存储日志保持完整。此后 `read` 句柄返回精简日志。`write` 句柄只有在精简器提供适合它的已保存副本时才返回精简日志。`reducer.load` 提供某个已存储前缀的此类副本；只有当其事件数、字节长度和 CRC-32 与已存储字节一致且合并后的日志有效时，后端才使用它，否则调用 `reducer.discard`。`reducer.reduce` 为读取方精简完整日志。缺少内容时，读取结果带有 `reduction`。`open(id, access, { complete: true })` 在任何情况下都返回完整事件，供分叉等延续已存储历史的操作使用。注册精简器期间 revision 不同，因此以它为键的缓存会重新加载。
 
+`reducer.limit` 限制一次打开在内存中保留的解码后日志文本。超出限制且没有可用副本的当前格式日志不会一次性解码：`reducer.reduceStreamed` 会得到一个每次访问一个已存储事件的读取器，返回新副本的行和精简信息，后端通过该副本打开 Session，然后把它交给 `reducer.store`。如果精简后的行也超出限制，或者需要迁移超出限制的旧格式日志，打开会以 `SessionLogTooLargeError`（`SESSION_LOG_TOO_LARGE`）拒绝，其消息以 `limit.advice` 结尾。这种拒绝不写入任何内容，并会释放写所有权。该限制是 revision 的一部分，不适用于 `complete` 打开。
+
 该注册属于调用方上下文，并提供 `position(id)`、`encodeRows(events)` 和 `readable(header, reduction)` 用于生成副本。基类实现返回 undefined：后端始终返回完整日志，SQLite 后端即是如此。
 
 ### 所有权与可见性

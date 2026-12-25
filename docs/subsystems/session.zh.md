@@ -1523,6 +1523,15 @@ getState(data: ReadonlySessionData, key: string): SessionStateEntry<unknown> | u
 getStates(data: ReadonlySessionData, keys?: SessionStateKeySelection): SessionStateSnapshot
 
 /**
+ * Fold the registered states of a log without holding its events in memory.
+ * @param header - header of the log.
+ * @param inheritedEventCount - number of leading events inherited from the fork parent.
+ * @param keys - optional key selection; omitted folds every registered key.
+ * @returns the fold, which starts before seq 0.
+ */
+createStateFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold
+
+/**
  * Read the stored states of a Session from the persisted cache: decodes the
  * stored rows for `header`; runs no transition and opens no log. The record
  * of `header.id` is accepted only when its lifecycle identity matches the

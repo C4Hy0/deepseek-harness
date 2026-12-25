@@ -297,6 +297,9 @@ async function inspectPersisted(
         { cause: error },
       )
     }
+    if (error instanceof Error && error.name === 'SessionLogTooLargeError') {
+      throw new SessionQueryError(error.message, 'SESSION_QUERY_LOG_TOO_LARGE', { cause: error })
+    }
     throw new SessionQueryError(
       `failed to read stored session "${sessionId}": ${errorMessage(error)}`,
       'SESSION_QUERY_PERSISTENCE_FAILED',

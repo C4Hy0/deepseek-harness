@@ -134,6 +134,17 @@ describe('Session format catalog', () => {
     expect(createStage).toHaveBeenCalledOnce()
   })
 
+  it('decodes current rows one at a time without keeping them, and refuses other versions', () => {
+    const current = catalog()
+    const header = { ...oldHeader, version: 1 }
+    const events: SessionFormatEvent[] = []
+    const decoder = current.createCurrentRowDecoder(header, (decoded) => { events.push(decoded) })
+    expect(decoder.header).toEqual(header)
+    decoder.decodeRow(event)
+    expect(events).toEqual([event])
+    expect(() => current.createCurrentRowDecoder(oldHeader, () => {})).toThrow('expected current Session format v1, got v0')
+  })
+
   it('restores current rows without a migration and encodes one record at a time', () => {
     const current = catalog()
     const header = { ...oldHeader, version: 1 }

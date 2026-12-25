@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Sessão esparsa",
-    "description": "Reduz a memória usada por sessões longas. Só ficam na memória as mensagens que um agente ainda tem no contexto; depois que uma sessão ou um subagente é compactado, os eventos mais antigos vão para um arquivo temporário no disco e são lidos de volta quando necessário. As sessões salvas não são alteradas. Abrir uma sessão muito grande demora um pouco mais.",
+    "description": "Reduz a memória usada por sessões longas e as abre mais rápido. Só fica disponível o histórico que um agente ainda tem no contexto: depois de uma compactação, as mensagens mais antigas deixam de aparecer na conversa, na busca e na exportação. As sessões salvas continuam completas; desative o plugin para ver tudo de novo.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Session allégée",
-    "description": "Réduit la mémoire utilisée par les longues sessions. Seuls les messages encore présents dans le contexte d’un agent restent en mémoire ; après la compaction d’une session ou d’un sous-agent, les événements plus anciens passent dans un fichier temporaire sur le disque et sont relus au besoin. Les sessions enregistrées ne sont pas modifiées. L’ouverture d’une très grande session prend un peu plus de temps.",
+    "description": "Réduit la mémoire utilisée par les longues sessions et les ouvre plus vite. Seul l’historique encore présent dans le contexte d’un agent est disponible : après une compaction, les messages plus anciens n’apparaissent plus dans la conversation, la recherche ni l’export. Les sessions enregistrées restent complètes ; désactivez le plugin pour tout revoir.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Sparse session",
-    "description": "Uses less memory for long sessions. Only the messages an agent still has in its context stay in memory; once a session or subagent is compacted, older events move to a temporary file on disk and are read back when needed. Saved sessions are not changed. Opening a very large session takes a little longer.",
+    "description": "Uses less memory for long sessions and opens them faster. Only the history an agent still has in its context is available: after a compaction, older messages no longer appear in the conversation, search, or export. Saved sessions stay complete; turn the plugin off to see everything again.",
     "detail": "docs/DETAIL.md"
   }
 }

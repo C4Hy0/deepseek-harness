@@ -1,5 +1,5 @@
 ---
-description: "降低长 Session 的内存占用：内存中只保留 Agent 上下文使用的事件，较早事件的 payload 按需从私有临时文件读回。"
+description: "降低长 Session 的内存占用并更快地打开它们：启用期间，只有 Agent 上下文使用的历史可用，已存储的 Session 日志保持完整。"
 kind: "package-bundle"
 ---
 
@@ -9,23 +9,23 @@ kind: "package-bundle"
 
 ## 概述
 
-降低长对话的内存占用。启用这个可选 bundle 后，上下文经过压缩的 Session 或 subagent 会释放已离开上下文的事件的 payload；这些 payload 移到私有临时文件，在需要时读回。已存储的 Session 日志、模型请求以及所有 Session 读取都保持不变。代价是临时磁盘空间、打开超大 Session 时变慢，以及每次使用旧 payload 时的一次同步磁盘读取。
+降低长对话的内存占用，并更快地打开它们。启用此可选 bundle 期间，压缩过上下文的 Session 或子智能体只提供其 Agent 仍在使用的历史：较早的消息离开内存，也不再出现在 Web UI、搜索和导出中。已存储的 Session 日志保持完整不变，模型请求保持相同，关闭 bundle 后无需重启即可恢复完整历史。
 
 ## 目录
 
-- [使用本包](#use-this-package)
+- [使用此包](#use-this-package)
 - [理解实现](#understand-the-implementation)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制与延后工作](#known-limitations-and-deferred-work)
 
 -----
 
 <a id="use-this-package"></a>
-## 使用本包
+## 使用此包
 
-在 GUI 中打开“插件”页，点击“更多”打开“实验性插件”，然后启用“稀疏会话”。安装默认附带此 bundle 但不启用；“更多”中的 bundle 如何列出和启用由[插件管理页](../../client/ui-plugin-manager/README.zh.md#use-this-package)说明。启用时也会覆盖已经处于活动状态的 Session；此时仅在查看中的 Session 会在下次打开时被覆盖。停用后不再继续卸载；已卸载的事件只要仍被引用就一直可读，之后打开的 Session 与没有此 bundle 时一样保留在内存中。
+在 GUI 中打开插件页，点击“更多”打开“实验性插件”，然后启用“稀疏会话”。安装时此 bundle 默认关闭；[插件管理页](../../client/ui-plugin-manager/README.zh.md#use-this-package)说明“更多”中的 bundle 如何列出和启用。
 
-该 bundle 插入一个 Host 行，显式组合也可以挂载它：
+此 bundle 插入一个 Host 行，显式组合也可以挂载它：
 
 ```yaml
 - id: sparse-session
@@ -34,35 +34,54 @@ kind: "package-bundle"
     directory: !!js dshHomePath('cache', 'sparse-session')
 ```
 
-插件注入 `sessionData` 和 `sessions`，可与任何持久化后端配合使用。它要求 Session 数据实现 [`substituteEvents`](../../core/session-data/README.zh.md#replace-held-events)，随附的 provider 已经实现。
+插件注入 `sessionData`、`sessionPersistence` 和 `sessions`。它要求持久化后端支持[日志精简](../../session/session-persistence/README.zh.md#reduce-logs)，随附的 JSONL 后端支持。使用其他后端时，它记录一条警告，所有 Session 保持完整。
 
 ### 配置
 
-profile patch 会替换该行的整个 `config`，因此修改其他字段时要保留 `directory`。
+profile patch 会替换该行的整个 `config`，因此修改其他字段时请保留 `directory`。
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `directory` | 必填 | 创建 payload 文件的目录。如果位于内存文件系统，例如 `tmpfs` 的 `/tmp`，卸载不会节省内存。 |
-| `recentEvents` | `256` | 每个 Session 中无论上下文是否使用都留在内存的最新事件数。 |
-| `minPayloadBytes` | `256` | 序列化长度低于此值的 payload 留在内存中。 |
-| `readCacheBytes` | `1048576` | 每个 Session 在内存中保留的已读回 payload 的最大序列化字节数。最近一个始终保留。 |
-| `writeBatchBytes` | `1048576` | 释放对应事件之前写入的序列化字节数。 |
-| `delayMs` | `2000` | 触发原因出现到对活动 Session 执行一次处理之间的毫秒数，使只扫描一次恢复后 Session 的消费方能在内存中完成扫描。 |
+| `directory` | 必填 | 用于加快打开速度的精简副本所在目录。 |
+| `delayMs` | `2000` | 从压缩或恢复 Session 到释放较早历史之间的毫秒数。 |
+| `completeLogReuseMs` | `15000` | 为读取方解码的完整日志在内存中保留的毫秒数，使随后从它启动的 Agent 只解码一次。 |
 
-<a id="what-stays-in-memory"></a>
+<a id="what-is-available"></a>
 
-### 哪些内容留在内存中
+### 哪些内容可用
 
-| Session | 内存中 | 磁盘上，按需读取 |
-|---|---|---|
-| 活动 Session，包括 subagent | 模型可见 surface 上的事件、最新的 `recentEvents` 个事件、小于 `minPayloadBytes` 的 payload，以及每个事件的信封字段（`type`、`seq`、`time`、`surfaceOp`、`sourceEventSeqs`） | 其他所有事件的 `data` |
-| 仅为读取而打开的 Session，例如没有 Agent 运行时在 GUI 中显示的 Session | 最新的 `recentEvents` 个事件、小 payload 以及每个信封 | 其他所有事件的 `data` |
+历史从最后一条离开 Agent 上下文的消息之后开始，通常就是最近一次压缩摘要之前的那条消息之后。从未压缩过的 Session 没有这样的消息，因此保持完整。
 
-对活动 Session 的处理在以下情况后执行：压缩或其他 surface 替换之后；恢复带有已存储历史的 Session 之后；以及自上次处理以来有超过 `recentEvents` 个事件离开最新范围时。为读取而打开的数据在 open 返回之前完成卸载。已注册的 Session 状态（例如 projection）会在事件离开内存之前完成折叠，并留在内存中。
+| 读取方 | 该起点之前的事件 |
+|---|---|
+| Web UI | 不显示。翻页到此为止，并提示“更早的消息不可用”，轮次导航也不列出这些轮次。起点移动或 bundle 切换时，已打开的页面会自行更新。 |
+| Session 查询、搜索以及使用它们的工具 | `readEvent` 和 `traceEvent` 返回 `SESSION_QUERY_EVENT_NOT_FOUND`；搜索和事件列表不包含它们。`readSession` 以 `historyStart` 报告起点。 |
+| ZIP 和 Markdown 导出 | 以 HTTP 状态 409 拒绝，因为结果看起来会像是完整的。如果完整 Session 的 ZIP 下载包含这样的子智能体，下载会在到达该子智能体时失败。 |
+| Session 数据和持久化句柄 | 返回保留 seq、类型、时间和结构但没有内容的事件，并以 `reduction.historyStart` 报告起点。 |
+| DeepSeek Session 日志上传 | 停在第一条尚未上传且已失去内容的事件处；关闭 bundle 后继续。 |
 
-### 失败
+投影和其他已注册状态，例如标题、token 用量、待办列表和子智能体目录，保持完整日志的值。分叉和分叉出的子智能体会得到完整的已存储历史，子级随后再次释放它。
 
-无法创建或写入 payload 文件时，例如磁盘已满，Session 会把剩余事件保留在内存中，行为与没有此 bundle 时相同，插件记录一条警告。读回 payload 时会用校验和验证。如果无法原样读回，读取会抛出代码为 `SPARSE_SESSION_PAYLOAD_UNREADABLE` 的 `HarnessError`，而不会返回其他内容；已存储的 Session 日志不受影响，重新打开 Session 会再次读取它。
+### 切换 bundle
+
+启用后立即覆盖活动的和已存储的 Session。关闭时会逐个重新读取每个活动 Session 的完整已存储日志，随后已打开的页面重新加载它。已存储的 Session 在下一次读取时就是完整的。无需重新加载或重启。如果此时无法读取某个活动 Session 的日志，插件会记录警告，该 Session 在关闭并重新打开后才显示较早的历史。
+
+### 实测效果
+
+在一台 2 核 Linux 机器上使用 Node.js 26 和一份合成日志测得：35,712 个事件（文本 135 MB，压缩后 34.5 MB），最近一次压缩之后剩余 511 个事件。查看取五次运行的中位数，恢复取三次运行的中位数。
+
+| | 关闭 bundle | 启用，首次打开 | 启用，之后打开 |
+|---|---|---|---|
+| 打开以查看，包含第一页 | 3.2 s | 3.9 s | 1.2 s |
+| 打开以恢复 Agent | 2.8 s | 2.8 s | 1.5 s |
+| 之后占用的内存 | 188 MB | 17 MB | 15 MB |
+| 进程内存峰值 | 403 MB | 457 MB | 226 MB |
+
+收益与最近一次压缩之前的历史量成正比。一份 1,531 个事件的日志，不使用 bundle 时打开耗时 0.29 s，有已保存副本时为 0.23 s。
+
+### 失败情形
+
+只有当已保存副本的校验和与已存储字节一致，且合并后的日志通过常规校验时，才会使用该副本。不一致的副本会被删除并记录警告，然后解码完整日志。无法写入副本时，插件记录警告，之后的打开会解码完整日志。如果某份日志精简后会重放出不同的模型上下文，它会保持完整，并记录警告。
 
 -----
 
@@ -70,30 +89,28 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时要
 ## 理解实现
 
 <details>
-<summary>实现细节——点击展开</summary>
+<summary>实现内部细节 — 点击展开</summary>
 
 ### 模块
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `Config`、Session 监听器以及处理的调度 |
-| [`src/offload.ts`](src/offload.ts) | 一次处理移动哪些事件，以及先写入后替换的顺序 |
-| [`src/cold-payloads.ts`](src/cold-payloads.ts) | payload 文件、其索引和读缓存，以及从中读取的事件 |
-| [`cordis.patch.yml`](cordis.patch.yml) | 可选 bundle 行 |
+| [`src/index.ts`](src/index.ts) | `Config`、向后端注册的精简器、活动 Session 的精简，以及卸载时的恢复 |
+| [`src/reduce.ts`](src/reduce.ts) | 历史从哪里开始，以及较早的事件保留什么 |
+| [`src/saved-copies.ts`](src/saved-copies.ts) | 精简副本的文件 |
+| [`cordis.patch.yml`](cordis.patch.yml) | 可选的 bundle 行 |
 
-### 已卸载的事件
+### 精简后的事件
 
-已卸载的事件是一个冻结对象，带有原来的信封字段和一个可枚举的 `data` 访问器。属性顺序、展开、`JSON.stringify`、`structuredClone` 和 `snapshotJsonValue` 的结果都与原事件相同，因此同步历史读取方无需改动，而按 `type` 选择事件的读取方不会读取磁盘。它返回的 payload 是深度冻结的，但在读缓存丢弃上一个对象之后会是一个新对象。插件把这些事件交给 `ReadonlySessionData.substituteEvents`，由它在 Session 的数据以及 surface 读取的日志中完成替换。[设计记录](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.zh.md)解释了为什么这需要在 Session 数据中提供替换操作，而不是另一个 `sessionData` provider。
+精简后的日志与已存储日志的事件数量相同。消息文本、推理、工具参数和结果、流、摘要，以及消息和工具事件中的长字符串会被移除；标识符、类型、surface 操作和事件之间的引用保留。因此日志仍通过同样的校验，并折叠出同样的 surface，插件在使用结果之前会检查这一点。[设计记录](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.zh.md)说明了为什么清空事件而不是丢弃事件。
 
-一个批次完整写入之后才会替换其中的事件，因此每个事件的 payload 始终在内存或文件中。surface 只会增加新追加的事件，所以离开 surface 的事件不需要再回来。
+有两类较早的事件在内存中保留内容，但没有任何历史读取方提供它们：仍在上下文中的消息，例如系统提示词；以及最近一次模型回答所依据的消息。第二类在下一次回答之后释放，因为 token 统计会把当前上下文与它们比较。
 
-### payload 文件
+### 已保存的副本
 
-每个 Session 数据对象拥有一个文件，在首次卸载时以 `0600` 模式创建，并在写入任何 payload 之前解除链接。其内容只能通过本进程访问，进程结束时（包括崩溃后）由操作系统释放。Session 数据在其 Session 关闭以及此插件卸载之后仍然可读，因此该文件在最后一个从中读取的事件被垃圾回收时关闭。文件保存的是副本：插件从不打开、读取或写入已存储的 Session 日志。
+`<directory>/<Session id 的摘要>.reduced.zst` 保存精简后的行、当时的已注册状态，以及它们所代表的已存储前缀：事件数、字节长度和 CRC-32。后端读取已存储字节，比较校验和，然后只解码此后追加的部分。目录模式为 `0700`，每个文件为 `0600`。取自已存储日志的副本供读取方使用；只有取自活动 Session（其 Agent 已注册全部状态）的副本才能同时供恢复的 Agent 使用。
 
-### 后端副本
-
-卸载之后，插件调用 `sessionPersistence.releaseDecodedLog(id)`，否则 JSONL 后端会在内存中保留最近两份解码后的日志，并与 Session 共享其中的事件。
+插件随 Session 一起删除副本，启动时删除未知 Session 的副本，并在关闭时删除所有副本。
 
 </details>
 
@@ -102,30 +119,30 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时要
 <a id="model-experience"></a>
 ## 模型体验
 
-无，因为已卸载的事件保持其内容不变，并且从不属于推导模型请求的 surface。
+无，因为模型请求来自 surface，而 surface 中的事件保留其内容。
 
-#### KV 缓存影响
+#### KV Cache 影响
 
-无；启用与不启用此 bundle 时模型请求完全相同。
+无；使用和不使用此 bundle 时，模型请求完全相同。
 
-## 已知限制与延期工作
+## 已知限制与延后工作
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **打开时仍会完整加载一次日志** —— 持久化后端在打开时解码完整日志，因此打开大型 Session 会短暂需要与没有此 bundle 时相同的内存。
-- **信封字段留在内存中** —— 事件数量非常多的 Session 会为每个事件保留约一百字节。
-- **恢复的 Session 在首次写入之前可能保留一份后端副本** —— 写句柄会保留其解码的日志，直到首次追加。恢复时通常会立即追加一个标记；如果已存储的日志已经以该标记结尾，副本会保留到下一个事件。
-- **读取旧 payload 时会阻塞事件循环** —— 读取全部旧 payload 的消费方，例如完整导出或对每次工具调用的自动审查，会按其读取的 payload 量成比例变慢。
-- **不卸载 projection 和其他派生状态** —— 复制了事件内容的状态会把该副本保留在内存中。
-- **磁盘空间由垃圾回收释放** —— 已关闭 Session 的文件会占用空间，直到其事件被回收或进程结束，并且不会出现在目录列表中。
-- **第三方 Session 数据** —— 类中没有 `substituteEvents` 的数据留在内存中。
+- **首次打开更慢** —— 没有可用副本时，会先解码完整日志再精简，内存峰值与不使用 bundle 时相当，耗时更长。
+- **仍会完整读取已存储文件** —— 验证校验和需要读取每个已存储字节；节省的是解压、解析和内存。
+- **信封留在内存中** —— 事件非常多的 Session 会为每个事件保留一个小对象，起点之前的日志在打开时仍会校验。
+- **原始读取中仍有较早事件的少量数据** —— 工具名称、简短元数据，以及插件不了解的事件类型中的长字符串（例如标题）会留在清空后的事件里。没有任何历史读取方提供这些事件。
+- **新状态可能阻塞一次事件循环** —— 在释放之后注册的状态，或没有版本且其值依赖已移除内容的状态，会在首次读取时从已存储日志同步折叠。
+- **自动标题使用可用的历史** —— 为压缩过的 Session 重新生成标题时，不再能看到最初的消息。
+- **图片文件仍可访问** —— 附件存储在 Session 日志之外，此 bundle 不处理它们。
 
 <a id="dev-note"></a>
-### 开发备注
+### 开发说明
 
 <details>
-<summary>供维护者使用的工作上下文——点击展开</summary>
+<summary>维护者的工作上下文 — 点击展开</summary>
 
-`tests/cold-payloads.spec.ts` 覆盖事件相等性、已解除链接的文件、读缓存和读取失败；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop 和 fork 的 subagent 上比较启用与不启用插件的运行，包括逐字节相同的已存储日志；`tests/composition.spec.ts` 通过 profile patch 路径和 Loader 组合随附的 `cordis.patch.yml`；`apps/web/tests/sparse-session.e2e.ts` 在有 Agent 驻留的情况下，通过运行中 Web Host 的插件管理器启用和停用该 bundle。要针对所有历史消费方检查一项改动，可临时在 `SessionStore` 构造函数中以全部为 `0` 的限制挂载插件，并运行 core、session、compaction 和 subagent 测试套件：只有固定对象标识、惰性折叠或待触发计时器的测试可以失败。
+`tests/reduce.spec.ts` 覆盖切分点以及清空后的事件保留什么；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop、查询和分叉子智能体上比较使用与不使用插件的运行，并损坏已保存的副本；`tests/composition.spec.ts` 组合随附的 `cordis.patch.yml`；`apps/web/tests/sparse-session.e2e.ts` 在页面显示该 Session 时通过插件管理器启用和关闭 bundle。后端部分由 `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` 覆盖。
 
 </details>

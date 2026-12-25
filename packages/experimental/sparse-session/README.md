@@ -1,5 +1,5 @@
 ---
-description: "Reduce the memory long Sessions use: keep only the events an Agent's context uses in memory, and read older event payloads back from a private temporary file on demand."
+description: "Reduce the memory long Sessions use and open them faster: while the bundle is on, only the history an Agent's context uses is available, and stored Session logs stay complete."
 kind: "package-bundle"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Reduce the memory long conversations use. After you enable this optional bundle, a Session or subagent whose context was compacted releases the payloads of the events that left the context; they move to a private temporary file and are read back when something needs them. Stored Session logs, model requests, and every Session read stay the same. The cost is temporary disk space, slower opening of very large Sessions, and a synchronous disk read whenever an old payload is used.
+Reduce the memory long conversations use, and open them faster. While this optional bundle is on, a Session or subagent whose context was compacted offers only the history its Agent still uses: older messages leave memory and no longer appear in the Web UI, search, or export. Stored Session logs stay complete and unchanged, model requests stay the same, and switching the bundle off brings the complete history back without a restart.
 
 ## Table of Contents
 
@@ -23,7 +23,7 @@ Reduce the memory long conversations use. After you enable this optional bundle,
 <a id="use-this-package"></a>
 ## Use this package
 
-In the GUI, open the Plugins page, click "More" to open "Experimental plugins", and switch on "Sparse session". The installation ships the bundle switched off; the [plugin manager page](../../client/ui-plugin-manager/README.md#use-this-package) owns how More bundles are listed and enabled. Switching it on also covers Sessions that are already live; a Session that is only being viewed at that moment is covered the next time it is opened. Switching it off stops further offloading; events that were already offloaded stay readable for as long as anything refers to them, and Sessions opened afterwards stay in memory as they do without the bundle.
+In the GUI, open the Plugins page, click "More" to open "Experimental plugins", and switch on "Sparse session". The installation ships the bundle switched off; the [plugin manager page](../../client/ui-plugin-manager/README.md#use-this-package) owns how More bundles are listed and enabled.
 
 The bundle inserts one Host row, which an explicit composition can also mount:
 
@@ -34,7 +34,7 @@ The bundle inserts one Host row, which an explicit composition can also mount:
     directory: !!js dshHomePath('cache', 'sparse-session')
 ```
 
-The plugin injects `sessionData` and `sessions`, and works with every persistence backend. It needs Session data that implements [`substituteEvents`](../../core/session-data/README.md#replace-held-events), which the shipped provider does.
+The plugin injects `sessionData`, `sessionPersistence`, and `sessions`. It needs a persistence backend that supports [log reduction](../../session/session-persistence/README.md#reduce-logs), which the shipped JSONL backend does. With another backend it logs one warning and every Session stays complete.
 
 ### Configuration
 
@@ -42,27 +42,46 @@ A profile patch replaces the row's whole `config`, so keep `directory` when you 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `directory` | required | Directory the payload files are created in. On a memory-backed file system, such as a `tmpfs` `/tmp`, offloading saves nothing. |
-| `recentEvents` | `256` | Latest events of every Session that stay in memory whether or not the context uses them. |
-| `minPayloadBytes` | `256` | Payloads whose serialized length is below this stay in memory. |
-| `readCacheBytes` | `1048576` | Most serialized bytes of read-back payloads kept in memory per Session. The latest one always stays. |
-| `writeBatchBytes` | `1048576` | Serialized bytes written before the matching events are released. |
-| `delayMs` | `2000` | Milliseconds between the cause of a pass over a live Session and the pass, so that consumers that scan a restored Session once do it in memory. |
+| `directory` | required | Directory of the reduced copies that speed up opening. |
+| `delayMs` | `2000` | Milliseconds between a compaction or a restored Session and the release of older history. |
+| `completeLogReuseMs` | `15000` | Milliseconds a complete log decoded for a reader stays in memory, so that an Agent started from it decodes it only once. |
 
-<a id="what-stays-in-memory"></a>
+<a id="what-is-available"></a>
 
-### What stays in memory
+### What is available
 
-| Session | In memory | On disk, read on demand |
-|---|---|---|
-| Live, including subagents | Events on the model-visible surface, the latest `recentEvents`, payloads below `minPayloadBytes`, and every event's envelope (`type`, `seq`, `time`, `surfaceOp`, `sourceEventSeqs`) | `data` of every other event |
-| Opened only for reading, such as a Session shown in the GUI while no Agent runs it | The latest `recentEvents`, small payloads, and every envelope | `data` of every other event |
+History starts after the last message that left the Agent's context, normally the one before the latest compaction summary. A Session that was never compacted has no such message and stays complete.
 
-A pass over a live Session runs after a compaction or another surface replacement, after a Session with a stored history is restored, and whenever more than `recentEvents` events left the recent range since the previous pass. Data opened for reading is offloaded before the open returns. Registered Session states, such as projections, are folded before their events leave memory and stay in memory.
+| Reader | Events from before that start |
+|---|---|
+| Web UI | Not shown. Paging ends there with the note "Older messages are unavailable", and the turn rail leaves those turns out. An open page updates by itself when the start moves or the bundle is switched. |
+| Session queries, search, and tools that use them | `readEvent` and `traceEvent` answer `SESSION_QUERY_EVENT_NOT_FOUND`; search and event lists leave them out. `readSession` reports the start as `historyStart`. |
+| ZIP and Markdown export | Refused with HTTP status 409, because the result would look complete. A ZIP download of a complete Session that includes such a subagent fails when it reaches that subagent. |
+| Session data and persistence handles | Return an event with its seq, type, time, and structure but without its content, and report the start as `reduction.historyStart`. |
+| Uploads of the DeepSeek Session log | Wait at the first event that was not uploaded and lost its content; they continue once the bundle is off. |
+
+Projections and other registered states, such as titles, token usage, todo lists, and subagent catalogs, keep the values of the complete log. Forks and forked subagents receive the complete stored history, and the child releases it again.
+
+### Switching the bundle
+
+Switching on covers live and stored Sessions at once. Switching off reads the complete stored log of each live Session again, one Session at a time, and open pages then reload it. Stored Sessions are complete on their next read. No reload or restart is needed. If the log of a live Session cannot be read at that moment, the plugin logs a warning, and that Session shows its older history after it is closed and opened again.
+
+### Measured effect
+
+Measured on a 2-core Linux machine with Node.js 26 and a synthetic log of 35,712 events (135 MB as text, 34.5 MB compressed) whose latest compaction left 511 events. Each value is the median of five runs for viewing and three for resuming.
+
+| | Bundle off | On, first open | On, later opens |
+|---|---|---|---|
+| Open to view, with the first page | 3.2 s | 3.9 s | 1.2 s |
+| Open to resume an Agent | 2.8 s | 2.8 s | 1.5 s |
+| Memory held afterwards | 188 MB | 17 MB | 15 MB |
+| Peak process memory | 403 MB | 457 MB | 226 MB |
+
+A Session benefits in proportion to the history before its latest compaction. A log of 1,531 events opened in 0.29 s without the bundle and in 0.23 s with a saved copy.
 
 ### Failures
 
-When the payload file cannot be created or written, for example because the disk is full, the Session keeps its remaining events in memory, works as it does without the bundle, and the plugin logs one warning. A payload is verified by checksum when it is read back. If it cannot be read back unchanged, the read throws `HarnessError` with code `SPARSE_SESSION_PAYLOAD_UNREADABLE` instead of returning other content; the stored Session log is unaffected, and reopening the Session reads it again.
+A saved copy is used only after its checksum matches the stored bytes and the combined log passes the ordinary validation. A copy that does not match is deleted with a warning, and the complete log is decoded. When a copy cannot be written, the plugin logs a warning and later opens decode the complete log. A log whose reduced form would replay to another model context stays complete, with a warning.
 
 -----
 
@@ -76,24 +95,22 @@ When the payload file cannot be created or written, for example because the disk
 
 | File | Responsibility |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `Config`, the Session listeners, and the schedule of passes |
-| [`src/offload.ts`](src/offload.ts) | Which events a pass moves, and the write-then-replace order |
-| [`src/cold-payloads.ts`](src/cold-payloads.ts) | The payload file, its index and read cache, and events that read from it |
+| [`src/index.ts`](src/index.ts) | `Config`, the reducer registered with the backend, the reduction of live Sessions, and the restoration on unload |
+| [`src/reduce.ts`](src/reduce.ts) | Where history starts, and what older events keep |
+| [`src/saved-copies.ts`](src/saved-copies.ts) | The files of the reduced copies |
 | [`cordis.patch.yml`](cordis.patch.yml) | The optional bundle row |
 
-### Offloaded events
+### Reduced events
 
-An offloaded event is a frozen object with the original envelope and an enumerable `data` accessor. Property order, spreading, `JSON.stringify`, `structuredClone`, and `snapshotJsonValue` give the same results as for the original, so synchronous history readers need no change, and a reader that selects events by `type` reads nothing from disk. The payload it returns is deeply frozen, but it is a new object after the read cache dropped the previous one. The plugin hands these events to `ReadonlySessionData.substituteEvents`, which replaces them in the Session's data and in the log its surface reads. The [design record](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.md) explains why this needs a replacement operation in Session data instead of another `sessionData` provider.
+A reduced log has the same number of events as the stored one. Message text, reasoning, tool arguments and results, streams, summaries, and long strings of message and tool events are removed; identifiers, types, surface operations, and references between events stay. The log therefore passes the same validation and folds to the same surface, which the plugin checks before it uses the result. The [design record](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.md) explains why events are emptied instead of dropped.
 
-A batch is written completely before its events are replaced, so an event always has its payload in memory or in the file. The surface only gains newly appended events, so an event that left it never has to return.
+Older events keep their content in memory, though no history reader offers them, in two cases: messages still in the context, such as the system prompt, and messages the latest model answer was based on. The second group is released after the next answer, because token accounting compares the current context with them.
 
-### The payload file
+### Saved copies
 
-Each Session data object owns one file, created on the first offload with mode `0600` and unlinked before any payload is written. Its content is reachable only through this process, and the operating system frees it when the process ends, including after a crash. Session data stays readable after its Session closes and after this plugin unloads, so the file closes when the last event that reads from it is garbage collected. The file holds copies: the plugin never opens, reads, or writes a stored Session log.
+`<directory>/<digest of the Session id>.reduced.zst` holds the reduced rows, the registered states at that moment, and the stored prefix they stand for: event count, byte length, and CRC-32. The backend reads the stored bytes, compares the checksum, and decodes only what was appended since. The directory has mode `0700` and each file `0600`. A copy taken from a stored log serves readers; only a copy taken from a live Session, whose Agent registered all of its states, also serves an Agent that resumes.
 
-### Backend copies
-
-After offloading, the plugin calls `sessionPersistence.releaseDecodedLog(id)`, because the JSONL backend otherwise keeps the two latest decoded logs in memory and shares their events with the Session.
+The plugin deletes a copy with its Session, deletes copies of unknown Sessions when it starts, and deletes all copies when it is switched off.
 
 </details>
 
@@ -102,7 +119,7 @@ After offloading, the plugin calls `sessionPersistence.releaseDecodedLog(id)`, b
 <a id="model-experience"></a>
 ## Model Experience
 
-None, as offloaded events keep their content and never belong to the surface that model requests are derived from.
+None, as model requests derive from the surface, whose events keep their content.
 
 #### KV Cache effect
 
@@ -112,13 +129,13 @@ None; model requests are identical with and without the bundle.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **Opening still loads the whole log once** — persistence backends decode a complete log on open, so opening a large Session briefly needs the memory it needs without the bundle.
-- **Envelopes stay in memory** — a Session with very many events keeps about a hundred bytes for each.
-- **A restored Session can keep a backend copy until its first write** — a write handle keeps the log it decoded until the first append. Restoring normally appends a marker at once; when the stored log already ends with that marker, the copy stays until the next event.
-- **Old payloads block the event loop while they are read** — a consumer that reads every old payload, such as a full export or an automatic review of each tool call, runs slower in proportion to the payloads it reads.
-- **Projections and other derived state are not offloaded** — a state that copies event content keeps that copy in memory.
-- **Disk space is freed by garbage collection** — the file of a closed Session keeps its space until its events are collected or the process ends, and it does not appear in directory listings.
-- **Third-party Session data** — data whose class omits `substituteEvents` stays in memory.
+- **The first open is slower** — without a usable copy the complete log is decoded and then reduced, which needs as much peak memory as without the bundle, and more time.
+- **The stored file is still read completely** — verifying the checksum reads every stored byte; the saving is decompression, parsing, and memory.
+- **Envelopes stay in memory** — a Session with very many events keeps a small object for each, and logs below the start are still validated on open.
+- **Some short data of older events stays in raw reads** — tool names, short metadata, and long strings of event kinds the plugin does not know, such as titles, stay in the emptied events. No history reader offers those events.
+- **A new state can block the event loop once** — a state registered after the release, or one without a version whose value depends on removed content, is folded from the stored log synchronously on its first read.
+- **Automatic titles use the available history** — generating a new title for a compacted Session no longer sees its first messages.
+- **Image files stay reachable** — attachments are stored outside the Session log, and the bundle does not touch them.
 
 <a id="dev-note"></a>
 ### Dev Note
@@ -126,6 +143,6 @@ None; model requests are identical with and without the bundle.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-`tests/cold-payloads.spec.ts` covers event equality, the unlinked file, the read cache, and read failures; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, and a forked subagent, including byte-identical stored logs; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml` through the profile patch path and the Loader; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager of a running Web Host while an Agent is resident. To check a change against every history consumer, mount the plugin temporarily in the `SessionStore` constructor with all limits at `0` and run the core, session, compaction, and subagent suites: only tests that pin object identity, lazy folding, or pending timers may fail.
+`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, and damages saved copies; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. The backend side is covered by `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts`.
 
 </details>

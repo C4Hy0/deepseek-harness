@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Speicherschonende Sitzung",
-    "description": "Verringert den Arbeitsspeicherbedarf langer Sitzungen. Im Arbeitsspeicher bleiben nur die Nachrichten, die ein Agent noch in seinem Kontext hat; nach der Komprimierung einer Sitzung oder eines Subagenten werden ältere Ereignisse in eine temporäre Datei auf der Festplatte verschoben und bei Bedarf zurückgelesen. Gespeicherte Sitzungen werden nicht verändert. Das Öffnen sehr großer Sitzungen dauert etwas länger.",
+    "description": "Verringert den Arbeitsspeicherbedarf langer Sitzungen und öffnet sie schneller. Verfügbar ist nur der Verlauf, den ein Agent noch in seinem Kontext hat: Nach einer Komprimierung erscheinen ältere Nachrichten nicht mehr in der Unterhaltung, der Suche und dem Export. Gespeicherte Sitzungen bleiben vollständig; schalte das Plugin aus, um wieder alles zu sehen.",
     "detail": "docs/DETAIL.md"
   }
 }

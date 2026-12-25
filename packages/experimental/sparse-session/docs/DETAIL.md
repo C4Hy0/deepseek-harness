@@ -1,16 +1,18 @@
 ## What changes
 
-Without this plugin, every open session keeps its complete history in memory, including everything a compaction already removed from the agent's context. With it, a session keeps the messages its agent still uses and its most recent events. The rest moves to a temporary file and is read back when something needs it, for example when you scroll to old messages.
+Without this plugin, every open session keeps its complete history in memory, including everything a compaction already removed from the agent's context. With it, DSH works only with the history the agent still uses.
 
-- **Sessions and subagents** release their older events a moment after each compaction, and also while a long session grows.
-- **Sessions you resume** release the history outside the agent's context shortly after they open.
-- **Sessions you only view** keep just their most recent events in memory.
+- **Older messages are not available.** Messages from before the last compaction disappear from the conversation, its timeline, and search. The top of the conversation says that older messages are unavailable.
+- **Less memory.** The released history stays neither in memory nor in a temporary file.
+- **Faster opening.** After a compacted session was opened once with the plugin, later opens skip the older part of the saved file. The first open takes longer than without the plugin.
 
-## What stays the same
+Sessions and subagents that were never compacted do not change.
 
-Saved sessions are written exactly as before and are never changed by this plugin. What the agent sees, search, export, forks, and history all work on the complete session. You can switch the plugin on or off at any time without restarting; a session that already released events keeps reading them back.
+## Your history is safe
+
+Saved sessions are written exactly as before, complete, and are never changed by this plugin. Turn the plugin off to see everything again: open conversations reload their full history by themselves, without a restart.
 
 ## Good to know
 
-- The temporary files need about as much free disk space as the released history. They live in `cache/sparse-session` inside the DSH home folder, are removed from it as soon as they are created, and disappear when DSH closes.
-- Loading a very large session still needs memory for the whole session for a short time, and takes longer than without the plugin.
+- Exporting a session, or copying it as Markdown, is refused while its older messages are unavailable, so that you never get an incomplete export by accident. Turn the plugin off to export.
+- Small copies that speed up opening are kept in `cache/sparse-session` inside the DSH home folder. They contain only the part of a session the agent still uses, and are deleted when you turn the plugin off.

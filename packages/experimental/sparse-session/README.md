@@ -45,6 +45,7 @@ A profile patch replaces the row's whole `config`, so keep `directory` when you 
 | `directory` | required | Directory of the reduced copies that speed up opening. |
 | `delayMs` | `2000` | Milliseconds between a compaction or a restored Session and the release of older history. |
 | `completeLogReuseMs` | `15000` | Milliseconds a complete log decoded for a reader stays in memory, so that an Agent started from it decodes it only once. |
+| `maxDecodedLogBytes` | `134217728` (128 MiB) | Most bytes of decoded log text that opening one stored Session holds in memory. See [Memory limit for opening](#memory-limit). |
 
 <a id="what-is-available"></a>
 
@@ -62,22 +63,48 @@ History starts after the last message that left the Agent's context, normally th
 
 Projections and other registered states, such as titles, token usage, todo lists, and subagent catalogs, keep the values of the complete log. Forks and forked subagents receive the complete stored history, and the child releases it again.
 
+<a id="memory-limit"></a>
+
+### Memory limit for opening
+
+A stored log is compressed, so a file of moderate size can decode to gigabytes. `maxDecodedLogBytes` limits the decoded text held at once while a Session opens:
+
+| Log | What happens |
+|---|---|
+| A saved copy exists | Only the copy and what was appended since are decoded. |
+| No copy, and the log fits the limit | The complete log is decoded once and then reduced. |
+| No copy, and the log exceeds the limit | The log is read twice, one row at a time, to find the history start and to write the reduced copy; the Session then opens from the copy. The complete log is never in memory. |
+| The available history alone exceeds the limit | The Session does not open. This concerns Sessions that were never compacted, those with extremely many events, and logs of an older Session format, which have to be converted as a whole. |
+
+A Session that does not open reports `SESSION_LOG_TOO_LARGE`, in the Web UI as `session/log-too-large`, with a message that names both remedies: raise `maxDecodedLogBytes`, or switch the bundle off. Nothing is written or kept for it, other Sessions and search in them are not affected, and it opens normally after either remedy. Logs without a saved copy open one after the other, so that several of them do not add up.
+
+The limit counts log text, not process memory. In the measurements below the process peaked at up to 550 MB above idle with the default. A log that fills the limit with small events needs more; plan for about six times the limit.
+
 ### Switching the bundle
 
 Switching on covers live and stored Sessions at once. Switching off reads the complete stored log of each live Session again, one Session at a time, and open pages then reload it. Stored Sessions are complete on their next read. No reload or restart is needed. If the log of a live Session cannot be read at that moment, the plugin logs a warning, and that Session shows its older history after it is closed and opened again.
 
 ### Measured effect
 
-Measured on a 2-core Linux machine with Node.js 26 and a synthetic log of 35,712 events (135 MB as text, 34.5 MB compressed) whose latest compaction left 511 events. Each value is the median of five runs for viewing and three for resuming.
+Measured on a 2-core Linux machine with Node.js 26 and a synthetic log of 59,963 events (124 MiB as text, 36.6 MiB compressed) whose latest compaction left 508 events, just below the default memory limit. Each value is the median of five runs for viewing and three for resuming; the memory values are those of viewing.
 
 | | Bundle off | On, first open | On, later opens |
 |---|---|---|---|
-| Open to view, with the first page | 3.2 s | 3.9 s | 1.2 s |
-| Open to resume an Agent | 2.8 s | 2.8 s | 1.5 s |
-| Memory held afterwards | 188 MB | 17 MB | 15 MB |
-| Peak process memory | 403 MB | 457 MB | 226 MB |
+| Open to view | 2.0 s | 3.7 s | 1.1 s |
+| Open to resume an Agent | 2.5 s | 2.5 s | 1.8 s |
+| Memory held afterwards | 132 MB | 17 MB | 17 MB |
+| Peak process memory | 343 MB | 448 MB | 206 MB |
 
-A Session benefits in proportion to the history before its latest compaction. A log of 1,531 events opened in 0.29 s without the bundle and in 0.23 s with a saved copy.
+Logs above the default memory limit, on the same machine, opened to view. Each value is the median of three runs, except that the larger log was opened once with the bundle off.
+
+| | Bundle off | On, first open | On, later opens |
+|---|---|---|---|
+| 547 MiB of text, 264,246 events: time | 6.2 s | 23.5 s | 3.5 s |
+| Peak process memory | 958 MB | 415 MB | 319 MB |
+| 1,095 MiB of text, 528,492 events: time | 13.6 s | 39.1 s | 6.9 s |
+| Peak process memory | 1,719 MB | 656 MB | 460 MB |
+
+A Session benefits in proportion to the history before its latest compaction. A log of 7,623 events (16 MiB as text) opened in 0.41 s without the bundle and in 0.34 s with a saved copy.
 
 ### Failures
 
@@ -129,7 +156,10 @@ None; model requests are identical with and without the bundle.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **The first open is slower** — without a usable copy the complete log is decoded and then reduced, which needs as much peak memory as without the bundle, and more time.
+- **The first open is slower** — without a usable copy the log is decoded and then reduced. Above the memory limit it is read twice, which takes about three to four times as long as without the bundle.
+- **Not every operation is limited** — forking a Session and switching the bundle off read complete history, as they do without the bundle.
+- **A long Session can stop opening** — a Session that grows beyond the limit without a compaction stays usable while it is live, but does not open again until the limit is raised or the bundle is off.
+- **Damaged logs above the limit are not repaired** — a log with invalid rows at its end is reported as corrupt, while a smaller one opens without them. An incomplete last write is repaired in both cases.
 - **The stored file is still read completely** — verifying the checksum reads every stored byte; the saving is decompression, parsing, and memory.
 - **Envelopes stay in memory** — a Session with very many events keeps a small object for each, and logs below the start are still validated on open.
 - **Some short data of older events stays in raw reads** — tool names, short metadata, and long strings of event kinds the plugin does not know, such as titles, stay in the emptied events. No history reader offers those events.
@@ -143,6 +173,6 @@ None; model requests are identical with and without the bundle.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, and damages saved copies; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. The backend side is covered by `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts`.
+`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, and damages saved copies; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. The memory limit has its own section in the plugin and backend specs, which compare a log read row by row with the same log read at once. The backend side is covered by `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts`.
 
 </details>

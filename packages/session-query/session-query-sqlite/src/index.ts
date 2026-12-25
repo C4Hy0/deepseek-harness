@@ -10,7 +10,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { Context, Service, type Fiber } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import z from '@deepseek-ai/schemastery'
-import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
@@ -520,8 +521,16 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             // live-preferred.
             if (initiallyLive.has(entry.header.id) || this.ctx.sessions.get(entry.header.id) !== undefined) continue
             assertNotAborted(signal)
-            const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            const loaded = await readColdSessionLog(persistence, entry.header.id, signal).catch((error: unknown) => {
+              // The reducer's limit is part of the revision, so a changed limit indexes the Session again.
+              if (error instanceof Error && error.name === 'SessionLogTooLargeError') return undefined
+              throw error
+            })
             assertNotAborted(signal)
+            if (loaded === undefined) {
+              entry.loaded = observeSession(entry.header, SessionLogOffset(0), [])
+              continue
+            }
             assertSessionHeadersCompatible(entry.header, loaded.header)
             entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events, loaded.historyStart)
           }

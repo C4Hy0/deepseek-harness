@@ -114,6 +114,17 @@ export interface SessionStateSnapshot {
   readonly error?: unknown
 }
 
+/** A fold of registered states over events that the caller supplies one at a time and may drop afterwards. */
+export interface SessionStateFold {
+  /**
+   * Fold the next event into every state; a state whose transition throws stops there.
+   * @param event - deeply frozen event whose seq follows the previous one.
+   */
+  apply(event: SessionEvent): void
+  /** @returns the states after the events applied so far. */
+  snapshot(): SessionStateSnapshot
+}
+
 /**
  * The stored rows of one Session's persisted states as a provider hands them
  * to the State Map: per key, the `stateVersion` the row was written under, the
@@ -558,6 +569,17 @@ export abstract class SessionDataService extends Service {
    */
   getStates(data: ReadonlySessionData, keys?: SessionStateKeySelection): SessionStateSnapshot {
     return this.states.getStates(viewOf(data), keys)
+  }
+
+  /**
+   * Fold the registered states of a log without holding its events in memory.
+   * @param header - header of the log.
+   * @param inheritedEventCount - number of leading events inherited from the fork parent.
+   * @param keys - optional key selection; omitted folds every registered key.
+   * @returns the fold, which starts before seq 0.
+   */
+  createStateFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold {
+    return this.states.createFold(header, inheritedEventCount, keys)
   }
 
   /**

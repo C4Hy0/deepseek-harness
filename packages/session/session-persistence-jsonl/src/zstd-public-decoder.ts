@@ -33,6 +33,12 @@ export class PublicZstdFrameDecoder implements ZstdFrameDecoder {
     }
   }
 
+  /** Decode one frame; the one-shot API needs all of its bytes at once. */
+  public *decodeSlices(slices: Iterable<Buffer>): Generator<Buffer, void, void> {
+    if (this.closed) throw /* plain-error: The frame decoder's caller classifies damage. */ new Error('cannot decode with a closed Zstandard frame decoder')
+    yield zstdDecompressSync(Buffer.concat([...slices].map(slice => Buffer.from(slice))))
+  }
+
   /** @inheritdoc */
   close(): void {
     this.closed = true

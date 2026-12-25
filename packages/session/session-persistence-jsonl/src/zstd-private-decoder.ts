@@ -115,33 +115,12 @@ export class NodePrivateZstdFrameDecoder implements ZstdFrameDecoder {
 
   /** Decode one frame; its returned scratch view remains valid until the next call. */
   private decodeFrame(input: Buffer): Buffer {
-    const handle = this.stream._handle
-    /* v8 ignore next -- decode() rejects closed instances before entering this private frame operation. */
-    if (this.closed || handle === null) throw new Error('cannot decode with a closed Zstandard frame decoder')
-
     let inputOffset = 0
     let inputRemaining = input.length
     let outputBytes = 0
     const fullChunks: Buffer[] = []
     for (;;) {
-      handle.writeSync(
-        this.stream._defaultFlushFlag,
-        input,
-        inputOffset,
-        inputRemaining,
-        this.output,
-        0,
-        this.output.length,
-      )
-      if (this.decoderError !== undefined) throw this.decoderError
-      const internalError = this.stream[this.errorKey]
-      if (internalError !== null) {
-        if (internalError instanceof Error) throw internalError
-        throw new Error('Zstandard decoder exposed a non-Error internal failure')
-      }
-
-      const outputAfter = this.stream._writeState[0]
-      const inputAfter = this.stream._writeState[1]
+      const { outputAfter, inputAfter } = this.writeSlice(input, inputOffset, inputRemaining)
       const consumed = inputRemaining - inputAfter
       const produced = this.output.length - outputAfter
       if (produced > 0) {
@@ -167,6 +146,36 @@ export class NodePrivateZstdFrameDecoder implements ZstdFrameDecoder {
       inputOffset += consumed
       inputRemaining = inputAfter
     }
+  }
+
+  /** @inheritdoc */
+  public *decodeSlices(slices: Iterable<Buffer>): Generator<Buffer, void, void> {
+    for (const input of slices) {
+      let inputRemaining = input.length
+      for (;;) {
+        const { outputAfter, inputAfter } = this.writeSlice(input, input.length - inputRemaining, inputRemaining)
+        inputRemaining = inputAfter
+        if (outputAfter < this.output.length) yield this.output.subarray(0, this.output.length - outputAfter)
+        // Room left in the output means that the decoder needs more input.
+        if (outputAfter !== 0) break
+      }
+      /* v8 ignore next -- structurally scanned slices contain exactly one complete frame and no trailing bytes. */
+      if (inputRemaining !== 0) throw /* plain-error: The frame decoder's caller classifies damage. */ new Error('Zstandard frame decoder left trailing input')
+    }
+  }
+
+  /** Run the native decoder once over the rest of one input into the scratch output. */
+  private writeSlice(input: Buffer, offset: number, length: number): { readonly outputAfter: number; readonly inputAfter: number } {
+    const handle = this.stream._handle
+    if (this.closed || handle === null) throw /* plain-error: The frame decoder's caller classifies damage. */ new Error('cannot decode with a closed Zstandard frame decoder')
+    handle.writeSync(this.stream._defaultFlushFlag, input, offset, length, this.output, 0, this.output.length)
+    if (this.decoderError !== undefined) throw this.decoderError
+    const internalError = this.stream[this.errorKey]
+    if (internalError !== null) {
+      if (internalError instanceof Error) throw internalError
+      throw new Error('Zstandard decoder exposed a non-Error internal failure')
+    }
+    return { outputAfter: this.stream._writeState[0], inputAfter: this.stream._writeState[1] }
   }
 
   /** @inheritdoc */

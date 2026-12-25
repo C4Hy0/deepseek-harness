@@ -201,7 +201,7 @@ describe('ArraySessionData', () => {
 
   it('reports the reduction of its last substitution, also through its view, and has no stored history to restore', async () => {
     const data = detached('reduced')
-    const reduction = { historyStart: SessionLogOffset(1), states: {}, foldableStates: [], readCompleteHistory: () => [] }
+    const reduction = { historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {} }
     expect(data.readonlyView().reduction).toBeUndefined()
     data.substituteEvents([], reduction)
     expect(data.readonlyView().reduction).toBe(reduction)

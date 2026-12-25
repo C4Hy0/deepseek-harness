@@ -356,7 +356,7 @@ describe('open for reading', () => {
 
   describe('a log whose older events lost their content', () => {
     const complete = [...turn(0), ...turn(2)]
-    const reduction = { historyStart: SessionLogOffset(2), states: {}, foldableStates: [], readCompleteHistory: () => complete.slice(0, 2) }
+    const reduction = { historyStart: SessionLogOffset(2), states: {}, foldableStates: [], visitCompleteHistory: () => {} }
     /** A backend whose ordinary handles serve reduced turns and whose `complete` handles serve the stored ones. */
     async function reducedBackend(raw: string) {
       const header = buildSessionHeader(id(raw))

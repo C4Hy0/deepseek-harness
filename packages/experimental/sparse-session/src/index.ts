@@ -10,15 +10,16 @@ import { createRequire } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 import { Context, FiberState } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session'
+import { isReplacementSurfaceEvent, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogReduction } from '@deepseek-ai/dsh-session'
 import { ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
-import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
+import type { ReadonlySessionData, SessionStateSnapshot } from '@deepseek-ai/dsh-session-data'
 import type {
-  ReducedSessionLog, ReducibleSessionLog, SessionLogReducerRegistration, StoredLogPosition,
+  DecodedLogLimit, ReducedSessionLog, ReducibleSessionLog, SavedReducedLog, SessionAccess, SessionLogReducerRegistration,
+  StoredLogPosition, StreamedSessionLog,
 } from '@deepseek-ai/dsh-session-persistence'
 import { foldSurface } from '@deepseek-ai/dsh-session-store'
-import { findHistoryCut, reduceEvents } from './reduce.ts'
+import { findHistoryCut, HistoryCutFinder, reduceEvent, reduceEvents } from './reduce.ts'
 import type { HistoryCut } from './reduce.ts'
 import { SavedCopies } from './saved-copies.ts'
 
@@ -36,7 +37,18 @@ export interface Config {
   readonly delayMs: number
   /** Milliseconds a complete log decoded for a reader stays in memory, for an Agent that starts from it. */
   readonly completeLogReuseMs: number
+  /** Most bytes of decoded log text that opening one stored Session holds in memory. */
+  readonly maxDecodedLogBytes: number
 }
+
+/** Events whose reduced rows are encoded together. */
+const ROW_BATCH_EVENTS = 256
+
+/** Fewer bytes than any encoded event row has, so that a log of too many events is given up without reading it twice. */
+const MIN_ROW_BYTES = 40
+
+/** Default of {@link Config.maxDecodedLogBytes}: 128 MiB. */
+const DEFAULT_MAX_DECODED_LOG_BYTES = 128 * 1024 * 1024
 
 /** Validates the plugin configuration. */
 export const Config: Schema<Config> = Schema.object({
@@ -46,6 +58,8 @@ export const Config: Schema<Config> = Schema.object({
     .description('Milliseconds between a compaction or a restored Session and the removal of the history the Agent context no longer uses.'),
   completeLogReuseMs: Schema.natural().default(15_000)
     .description('Milliseconds a complete log decoded for a reader stays in memory, so that an Agent started from it decodes it only once.'),
+  maxDecodedLogBytes: Schema.natural().min(1).default(DEFAULT_MAX_DECODED_LOG_BYTES)
+    .description('Most bytes of decoded log text that opening one stored Session holds in memory. A larger log is reduced row by row, and a Session whose available history alone is larger does not open.'),
 })
 
 const { version: RELEASE } = createRequire(import.meta.url)('../package.json') as { version: string }
@@ -53,11 +67,16 @@ const { version: RELEASE } = createRequire(import.meta.url)('../package.json') a
 /** Reduces logs and saves the results. */
 class HistoryReducer {
   readonly copies: SavedCopies
+  readonly limit: DecodedLogLimit
   registration: SessionLogReducerRegistration | undefined
   private readonly releases = new Set<ReturnType<typeof setTimeout>>()
 
   constructor(private readonly ctx: Context, private readonly config: Config) {
     this.copies = new SavedCopies(config.directory, RELEASE)
+    this.limit = {
+      bytes: config.maxDecodedLogBytes,
+      advice: 'raise maxDecodedLogBytes of the Sparse session plugin, or turn the plugin off',
+    }
   }
 
   /**
@@ -77,23 +96,56 @@ class HistoryReducer {
       this.ctx.logger.warn(`sparse-session: session "${data.header.id}" keeps its complete history, because its reduced log does not replay: ${String(error)}`)
       return undefined
     }
-    const { states, meta } = data.getStates()
-    const saved: Record<string, SessionLogReduction['states'][string]> = {}
-    const unversioned: string[] = []
-    for (const [key, { seq, stateVersion, error }] of Object.entries(meta)) {
-      if (error || seq < historyStart - 1) continue
-      if (stateVersion === undefined) unversioned.push(key)
-      else saved[key] = { ver: stateVersion, seq, val: states[key] }
-    }
+    const snapshot = data.getStates()
     const replayed = new ReadonlyArraySessionData(
       { header: data.header, inheritedEventCount: data.inheritedEventCount, events: [...reduced] }, this.ctx.sessionData,
-    ).getStates(unversioned).states
-    return {
-      events: reduced,
-      reduction: {
-        historyStart, states: saved, foldableStates: unversioned.filter(key => isDeepStrictEqual(replayed[key], states[key])),
-      },
+    ).getStates(unversionedStates(snapshot))
+    return { events: reduced, reduction: carryStates(historyStart, snapshot, replayed) }
+  }
+
+  /**
+   * Make a reduced copy of a stored log in two passes that hold one event at a time: the first finds the cut, the
+   * second folds the states and encodes the reduced rows.
+   * @param log - reads the stored events.
+   * @returns the copy, or undefined when its rows exceed the limit.
+   */
+  async reduceStreamed(log: StreamedSessionLog): Promise<Omit<SavedReducedLog, 'position'> | undefined> {
+    const { registration, limit } = this
+    const finder = new HistoryCutFinder()
+    let inheritedEventCount = SessionLogOffset(0)
+    let eventCount = 0
+    const mostEvents = limit.bytes / MIN_ROW_BYTES
+    await log.read((event) => {
+      finder.add(event)
+      if (event.type === 'session/end-seed' && event.data.inherited === true) inheritedEventCount = SessionLogOffset(event.seq)
+      eventCount += 1
+      return eventCount <= mostEvents
+    })
+    const cut = finder.finish()
+    if (eventCount > mostEvents || cut === undefined || registration === undefined) return undefined
+
+    const states = this.ctx.sessionData.createStateFold(log.header, inheritedEventCount)
+    const replayed = this.ctx.sessionData.createStateFold(log.header, inheritedEventCount, unversionedStates(states.snapshot()))
+    const rows: Buffer[] = []
+    let bytes = 0
+    let batch: SessionEvent[] = []
+    const encode = (): void => {
+      const encoded = registration.encodeRows(batch)
+      batch = []
+      bytes += encoded.length
+      rows.push(encoded)
     }
+    await log.read((event) => {
+      states.apply(event)
+      const reduced = reduceEvent(event, cut)
+      replayed.apply(reduced)
+      batch.push(reduced)
+      if (batch.length === ROW_BATCH_EVENTS) encode()
+      return bytes <= limit.bytes
+    })
+    encode()
+    if (bytes > limit.bytes) return undefined
+    return { rows: Buffer.concat(rows, bytes), reduction: carryStates(cut.historyStart, states.snapshot(), replayed.snapshot()) }
   }
 
   /** Reduce a complete stored log for a reader; the copy is saved after the reader has its log. */
@@ -113,17 +165,29 @@ class HistoryReducer {
   }
 
   /**
-   * Save a copy; a failure only means that the next open decodes the complete log.
+   * Encode and save a copy.
    * @param id - Session of the copy.
    * @param access - most demanding access the copy suits.
    * @param log - reduced log holding at least the events of `position`.
    * @param position - stored prefix the copy stands for.
    */
-  async save(id: SessionId, access: 'read' | 'write', log: ReducedSessionLog, position: StoredLogPosition): Promise<void> {
+  async save(id: SessionId, access: SessionAccess, log: ReducedSessionLog, position: StoredLogPosition): Promise<void> {
+    if (this.registration === undefined) return
+    await this.store(id, access, {
+      position, rows: this.registration.encodeRows(log.events.slice(0, position.eventCount)), reduction: log.reduction,
+    })
+  }
+
+  /**
+   * Save a copy; a failure only means that the next open decodes the stored log.
+   * @param id - Session of the copy.
+   * @param access - most demanding access the copy suits.
+   * @param copy - encoded copy.
+   */
+  async store(id: SessionId, access: SessionAccess, copy: SavedReducedLog): Promise<void> {
     if (this.registration === undefined) return
     try {
-      const rows = this.registration.encodeRows(log.events.slice(0, position.eventCount))
-      await this.copies.save(id, access, { position, rows, reduction: log.reduction })
+      await this.copies.save(id, access, copy)
     } catch (error: unknown) {
       this.ctx.logger.warn(`sparse-session: no reduced copy of session "${id}" was saved, so it opens slower: ${String(error)}`)
     }
@@ -132,6 +196,28 @@ class HistoryReducer {
   dispose(): void {
     for (const release of this.releases) clearTimeout(release)
   }
+}
+
+/** Keys of the states in a snapshot that cannot be stored, because their definition names no version. */
+function unversionedStates({ meta }: SessionStateSnapshot): string[] {
+  return Object.entries(meta).filter(([, { stateVersion, error }]) => stateVersion === undefined && !error).map(([key]) => key)
+}
+
+/**
+ * Describe the states that go with a reduced log.
+ * @param historyStart - seq from which its events are complete.
+ * @param complete - states folded from the complete events.
+ * @param replayed - unversioned states folded from the reduced events.
+ * @returns the reduction, with every current versioned state and the unversioned ones that need no removed content.
+ */
+function carryStates(historyStart: SessionLogOffset, complete: SessionStateSnapshot, replayed: SessionStateSnapshot): SessionLogReduction {
+  const states: Record<string, SessionLogReduction['states'][string]> = {}
+  for (const [key, { seq, stateVersion, error }] of Object.entries(complete.meta)) {
+    if (error || stateVersion === undefined || seq < historyStart - 1) continue
+    states[key] = { ver: stateVersion, seq, val: complete.states[key] }
+  }
+  const foldableStates = unversionedStates(complete).filter(key => isDeepStrictEqual(replayed.states[key], complete.states[key]))
+  return { historyStart, states, foldableStates }
 }
 
 /** Reduces one live Session after its context changed: at most one reduction scheduled or running. */
@@ -201,8 +287,10 @@ class LiveSession {
     const reduced = reducer.reduceLog(data, events, cut)
     if (reduced === undefined) return
     const substitutes = reduced.events.filter((event, seq) => event !== events[seq])
-    if (substitutes.length === 0 && cut.historyStart === known) return
-    data.substituteEvents?.(substitutes, registration.readable(session.header, reduced.reduction))
+    const changed = substitutes.length > 0 || cut.historyStart !== known
+    // A copy made for readers lacks the states that only an Agent registers.
+    if (!changed && reducer.copies.suits(session.id) !== 'read') return
+    if (changed) data.substituteEvents?.(substitutes, registration.readable(session.header, reduced.reduction))
     ctx.sessionPersistence.releaseDecodedLog(session.id)
     if (cut.historyStart !== known) ctx.emit('session-data/history-changed', session.id)
     await reducer.save(session.id, 'write', reduced, position)
@@ -217,8 +305,11 @@ class LiveSession {
 export function apply(ctx: Context, config: Config): void {
   const reducer = new HistoryReducer(ctx, config)
   const registration = ctx.sessionPersistence.registerLogReducer({
+    limit: reducer.limit,
     load: (id, access) => reducer.copies.load(id, access),
     reduce: log => Promise.resolve(reducer.reduce(log)),
+    reduceStreamed: log => reducer.reduceStreamed(log),
+    store: (id, copy) => { void reducer.store(id, 'read', copy) },
     discard: (id) => {
       reducer.copies.remove(id).catch((error: unknown) => {
         ctx.logger.warn(`sparse-session: the reduced copy of session "${id}" could not be removed: ${String(error)}`)

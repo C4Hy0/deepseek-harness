@@ -49,9 +49,11 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 ### 替换持有的事件
 
-`ReadonlySessionData.substituteEvents?(events)` 用等值事件替换数据在给定 seq 处持有的事件对象，使插件能够决定其 payload 存放在哪里；[`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 用它从磁盘读取旧 payload。调用方保证每个替换事件都已深度冻结，并且信封字段与 payload 均相等。数据只检查类型和时间；只要有一个不同，或该 seq 处没有持有事件，就会在替换任何事件之前以 `SESSION_EVENT_MISMATCH` 拒绝整个调用。之后的读取返回替换事件，先前返回的数组保留原事件，并且不写入存储。`Session` 在构造期间把自己的已接受事件数组传给 `SessionData.shareLog?(log)`，因此替换也会作用于其 surface 读取的日志。这两个成员都是可选的：不以对象形式持有事件的数据会省略它们。
+`ReadonlySessionData.substituteEvents?(events, reduction)` 替换数据在给定 seq 处持有的事件对象，使插件能够移除没有 Agent 上下文使用的内容；[`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 对被压缩取代的历史这样做。每个替换事件都已深度冻结，保留 seq、类型、时间、标识符、surface 元数据和引用，但可以缺少内容。`reduction` 说明完整事件从哪里开始（`historyStart`），携带完整日志的已注册状态，并可读取完整的已存储事件；`undefined` 表示每个事件都是完整的。数据只检查类型和时间；只要有一个不同，或该 seq 处没有持有事件，就会在替换任何事件之前以 `SESSION_EVENT_MISMATCH` 拒绝整个调用。之后的读取返回替换事件，先前返回的数组保留原事件，并且不写入存储。`Session` 在构造期间把自己的已接受事件数组传给 `SessionData.shareLog?(log)`，因此替换也会作用于其 surface 读取的日志。
 
-`session-data/opened` 事件在校验和状态恢复之后、`open` 返回之前通告为读取而打开的数据。打开操作会等待每个监听器；监听器失败只会记录日志，不会使打开失败。
+`data.reduction` 有定义期间，展示或导出历史的读取方不提供 `historyStart` 之前的事件。状态保持正确：cell 从精简所携带的值继续，没有可用值的状态会折叠完整的已存储事件。`restoreHistory?()` 读回完整事件。这些成员都是可选的：不以对象形式持有事件的数据会省略它们。
+
+`session-data/history-changed` 告诉消费方某个 Session 的可用历史已改变、需要重新读取；id 为 undefined 时指所有 Session。
 
 <a id="register-and-read-state"></a>
 

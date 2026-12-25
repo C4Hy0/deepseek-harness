@@ -18,6 +18,9 @@
       "path": "../../util/error"
     },
     {
+      "path": "../../util/values"
+    },
+    {
       "path": "../../core/session"
     },
     {

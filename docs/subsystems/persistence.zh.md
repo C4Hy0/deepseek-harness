@@ -20,6 +20,8 @@ interface SessionHandleReadResult {
   readonly eventState: SessionSeedEventState
   /** Event values in a caller-owned outer array. */
   readonly events: readonly SessionEvent[]
+  /** Present when a registered {@link SessionLogReducer} removed content from older events of the log. */
+  readonly reduction?: SessionHistoryReduction
 }
 ```
 
@@ -447,13 +449,26 @@ abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<S
 abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
 
 /**
- * Drop the decoded copy of one stored log that the backend may keep in
- * memory to speed up a repeated read. Stored files, open handles, and
- * revisions are unaffected; the next read decodes the log again. The base
+ * Drop the decoded copies of one stored log that the backend or its open
+ * write handle may keep in memory to speed up a repeated read. Stored files
+ * and revisions are unaffected; the next read decodes the log again. The base
  * implementation, for a backend that keeps no such copy, does nothing.
  * @param _id - the stored session whose decoded copy is dropped.
  */
 releaseDecodedLog(_id: SessionId): void
+
+/**
+ * Let one plugin decide what handles return for older events. The
+ * registration is an effect on the calling context's fiber. While it lasts,
+ * `read` handles return reduced logs, `write` handles return a saved reduced
+ * log when one is suitable, and revisions differ from those of complete
+ * logs, so caches keyed by them reload. Appends, deletions, forks, and
+ * stored files are unaffected.
+ * @param _reducer - the only reducer of this backend.
+ * @returns the registration, or undefined from the base implementation, for a backend that always returns complete logs.
+ * @throws when another reducer is registered.
+ */
+registerLogReducer(_reducer: SessionLogReducer): SessionLogReducerRegistration | undefined
 
 /**
  * Report the optional operations this backend supports.

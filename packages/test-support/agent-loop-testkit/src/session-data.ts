@@ -4,7 +4,7 @@
  */
 
 import { checkSessionLog } from '@deepseek-ai/dsh-session'
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionHistoryReduction, SessionId, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import { appendInheritedSeedMarker, ArraySessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type {
   ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
@@ -35,6 +35,8 @@ export interface ReplayDecodedLogOptions {
    * the whole log.
    */
   readonly checkpoint?: SessionStoredStateRows
+  /** Facts about the content `events` lack, as data opened through a log reducer carries them. */
+  readonly reduction?: SessionHistoryReduction
 }
 
 /** {@link SessionDataService} whose data stays in memory; no stored Session exists to open. */
@@ -67,7 +69,7 @@ export class MemorySessionDataService extends SessionDataService {
     this.assertLive(log.header.id)
     const data = new ArraySessionData(checkSessionLog(
       log.header.id, log.header, log.events, log.inheritedEventCount, log.eventState,
-    ), this)
+    ), this, options?.reduction)
     if (options?.checkpoint !== undefined) this.states.restoreFromCheckpoint(data, options.checkpoint)
     return data
   }

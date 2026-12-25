@@ -97,9 +97,10 @@ export function ChatView({
   // conversation snapshot never carries projection values). A folded
   // Conversation keeps the whole-log outline out: it points into the withheld history.
   const turnOutline = useProjection('turnOutline')
+  const historyStartSeq = useSession(s => s.historyStartSeq)
   const railItems = useMemo(
-    () => mergeTurnRailItems(turnNavigationItems, inheritedFolded ? undefined : turnOutline),
-    [turnNavigationItems, turnOutline, inheritedFolded],
+    () => mergeTurnRailItems(turnNavigationItems, inheritedFolded ? undefined : turnOutline, historyStartSeq),
+    [turnNavigationItems, turnOutline, inheritedFolded, historyStartSeq],
   )
   const inbox = useProjection('inbox') as InboxState | undefined
   // Original project directory: path summaries display relative to it.
@@ -265,7 +266,7 @@ export function ChatView({
                 {t('chat.loadError', { message: openError.message, code: openError.code })}
               </div>
             )}
-            {!inheritedFolded && (hasMore || historyWasPartial) && (
+            {!inheritedFolded && (hasMore || historyWasPartial || historyStartSeq !== undefined) && (
               <div className={css.older} ref={scroll.historyEdgeRef} data-chat-history={historyLoadStatus}>
                 <button type="button" disabled={!hasMore}
                   onClick={scroll.loadEarlier}>
@@ -274,7 +275,7 @@ export function ChatView({
                     ['loading', t('chat.loadingOlder')],
                     ['processing', t('chat.processingOlder')],
                     ['error', t('chat.retryOlder')],
-                    ['start', t('chat.historyStart')],
+                    ['start', t(historyStartSeq === undefined ? 'chat.historyStart' : 'chat.historyUnavailable')],
                   ] as const).map(([state, label]) => {
                     const current = !hasMore ? 'start' : loadingOlder ? 'loading'
                       : historyLoadStatus === 'error' ? 'error'

@@ -50,7 +50,15 @@ Service-level `flush()` drains every active write handle's routed events and mat
 
 Every log read and write flows through the returned `SessionHandle`; there are no id-addressed append or load methods. `handle.read(offset?, length?)` returns `{ eventState, events }`: the outer slice belongs to the caller, while `eventState` distinguishes an exclusively `detached` event graph from a `shared-frozen` graph that may also reside in a backend cache. The producer establishes this state and slices preserve it even when empty. Both states are safe to adopt without copying; a consumer that needs mutable events clones them first. Reads never include a torn tail, repeated reads on one handle never observe an older state than a prior read, and a write handle reads its own successful appends. `handle.append(events)` appends a contiguous batch whose first `seq` equals the stored next-seq; persistence is best-effort on resolution — the batch is accepted, ordered, and visible to reads on this backend instance, and only a resolved `flush` promises it survives a crash (the shipped JSONL backend happens to persist each batch immediately). `handle.flush()` is the durability barrier and also materializes an empty created session so it becomes durably listable. `handle.close()` is idempotent and uncancellable: a read handle frees local resources; a write handle completes pending durability and releases write ownership. Once an `append` or `flush` resolves, reads started afterwards on the same backend instance — on any handle, or through `stat`/`list` — observe at least that prefix.
 
-`releaseDecodedLog(id)` drops the decoded copy of one stored log that a backend may keep in memory for repeated reads. It never touches stored files, open handles, or revisions; the next read decodes the log again. The base implementation does nothing, for backends that keep no such copy.
+`releaseDecodedLog(id)` drops the decoded copies of one stored log that a backend or its open write handle may keep in memory for repeated reads. It never touches stored files or revisions; the next read decodes the log again. The base implementation does nothing, for backends that keep no such copy.
+
+<a id="reduce-logs"></a>
+
+### Reduce logs
+
+`registerLogReducer(reducer)` lets one plugin remove the content of older events from what handles return, while stored logs stay complete. `read` handles then return reduced logs. A `write` handle returns a reduced log only when the reducer supplies a saved copy that suits it. `reducer.load` supplies such a copy of a stored prefix; the backend uses it only when its event count, byte length, and CRC-32 match the stored bytes and the combined log is valid, and otherwise calls `reducer.discard`. `reducer.reduce` reduces a complete log for a reader. A read result carries `reduction` when content is missing. `open(id, access, { complete: true })` returns complete events in any case, for operations that carry the stored history on, such as a fork. Revisions differ while a reducer is registered, so caches keyed by them reload.
+
+The registration belongs to the calling context and also offers `position(id)`, `encodeRows(events)`, and `readable(header, reduction)` for producing copies. The base implementation returns undefined: the backend always returns complete logs, as the SQLite backend does.
 
 ### Ownership and visibility
 

@@ -201,6 +201,15 @@ describe('Session Markdown Fetch route', () => {
     await dispose()
   })
 
+  it('refuses a Session whose older history is unavailable', async () => {
+    const { shared, connection } = await mounted(query({
+      readSession: async () => ({ session: HEADER, inheritedEventCount: 0, events: EVENTS, historyStart: 2 }),
+    }))
+    const response = await shared.fetch(request(`${SESSION_MARKDOWN_EXPORT_PATH}?sessionId=${SESSION_ID}`), connection.browserPeer)
+    expect(response.status).toBe(409)
+    expect(await response.text()).toContain('turn the plugin off first')
+  })
+
   it('maps a missing Session to 404 and sanitizes every other read failure', async () => {
     const missing = await mounted(query({ readSession: async () => { throw missingSessionError() } }))
     const missingResponse = await missing.shared.fetch(

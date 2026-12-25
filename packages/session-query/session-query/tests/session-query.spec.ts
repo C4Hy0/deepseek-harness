@@ -500,6 +500,7 @@ describe('session-query exact reads', () => {
     expect(snapshot).toEqual({
       session: valid,
       inheritedEventCount: SessionLogOffset(0),
+      historyStart: SessionLogOffset(0),
       events: validEvents,
     })
     Object.assign(snapshot.events[0]!, { time: 999 })

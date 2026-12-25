@@ -7,6 +7,7 @@
 
 import { Zip, ZipDeflate } from 'fflate'
 import type { Context } from '@deepseek-ai/cordis'
+import { HarnessError } from '@deepseek-ai/dsh-error'
 import type {
   AttachmentStore, FileAttachmentRef, ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
@@ -119,6 +120,18 @@ export function serializeSessionLog(
   return `${lines.join('\n')}\n`
 }
 
+/** An export refused because the mounted persistence returns a log whose older events lost their content. */
+export class SessionHistoryUnavailableError extends HarnessError {
+  /** @param id - Session whose complete history is unavailable. */
+  constructor(id: SessionId) {
+    super(
+      `session "${id}" cannot be exported while a plugin such as Sparse session leaves out its older history; turn the plugin off first`,
+      'SESSION_HISTORY_UNAVAILABLE',
+    )
+    this.name = 'SessionHistoryUnavailableError'
+  }
+}
+
 /**
  * Read one session's complete logical log through a read handle and serialize
  * it. The read observes the committed log only — persistence never returns a
@@ -128,6 +141,7 @@ export function serializeSessionLog(
  * @param id - the session to read.
  * @param signal - optional cancellation forwarded to the open and read.
  * @returns the serialized JSONL text, or `undefined` when the session does not exist.
+ * @throws {SessionHistoryUnavailableError} when the read log lacks the content of older events.
  */
 export async function readSessionLogText(
   persistence: SessionPersistence,
@@ -145,7 +159,9 @@ export async function readSessionLogText(
     throw error
   }
   try {
-    const { events } = await handle.read(0, undefined, options)
+    const { events, reduction } = await handle.read(0, undefined, options)
+    // An archive without its older content would look complete.
+    if (reduction !== undefined) throw new SessionHistoryUnavailableError(id)
     return serializeSessionLog(handle.header, events)
   } finally {
     await handle.close()

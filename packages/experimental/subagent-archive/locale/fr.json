@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Archivage des sous-agents",
+    "description": "Archivez les sous-agents dont vous n’avez plus besoin : ils disparaissent des listes que vous et l’agent voyez, et leurs noms peuvent être réutilisés. Un sous-agent archivé peut être restauré à tout moment."
+  }
+}

@@ -16,6 +16,7 @@ This table connects model-visible tool names to the plugin package and service s
 | Tool package | Model-visible names | Requires | Writes / affects | Shipped aliases | Deployment note |
 | --- | --- | --- | --- | --- | --- |
 | `@deepseek-ai/dsh-im` | `im_history`, `im_members`, `im_read`, `im_read_file`, `im_read_image`, `im_reply`, `im_send`, `im_send_file` | `ctx.tools`, `ctx.im`, `ctx.systemPrompt`, `ctx.fs + ctx.workingDirectory (im_send_file)` | `tool/call`, `IM send receipts for publication`, `tool/result` | - | Read messages, history pages, and the media of the chats the caller may use, explicitly publish markdown messages, replies, or files, and read one image or one file of a message. `tools.readOnly` registers only the reads. Assistant output remains private unless the session streams replies; uncertain sends are never automatically repeated. |
+| `@deepseek-ai/dsh-subagent-archive` | `archive_agent`, `list_archived_agents`, `restore_agent` | `ctx.tools`, `ctx.subagents`, `ctx.sessions`, `ctx.subagentArchive`, `a calling Agent` | `tool/call`, `plugin:subagent-archive/archived`, `plugin:subagent-archive/restored`, `tool/result` | - | The optional subagent archive bundle registers these tools; they reach only subagents created by the caller or below it. |
 | `@deepseek-ai/dsh-tool-session-control` | `session_send_message` | `ctx.tools`, `ctx.sessionController`, `ctx.workspaceRegistry`, `a calling Agent` | `tool/call`, `agent/inbox/spliced in the recipient`, `tool/result` | - | The dsh-web-app bundle mounts this package on a disabled row; the Web Session controller activates each target. |
 | `@deepseek-ai/dsh-plugin-manager` | `plugin_manager` | `ctx.tools`, `ctx.pluginManager`, `ctx.sandboxPolicy` | `tool/call`, `tool/result`, `user/message` | - | - |
 | `@deepseek-ai/dsh-plugin-market` | `plugin_market` | `ctx.tools`, `ctx.pluginMarket` | `tool/call`, `tool/result` | - | - |
@@ -270,6 +271,67 @@ Publish one local file into an IM chat you may write as an image, video, audio o
 Source: [`packages/experimental/im/src/tools.ts`](../packages/experimental/im/src/tools.ts)
 
 Read messages, history pages, and the media of the chats the caller may use, explicitly publish markdown messages, replies, or files, and read one image or one file of a message. `tools.readOnly` registers only the reads. Assistant output remains private unless the session streams replies; uncertain sends are never automatically repeated.
+
+<a id="deepseek-aidsh-subagent-archive"></a>
+
+## `@deepseek-ai/dsh-subagent-archive`
+
+### `archive_agent`
+
+Archive a subagent whose conversation you no longer need. It and every subagent it created leave list_agents and cannot be messaged, and its name becomes available for a new subagent. Nothing is deleted: restore_agent brings it back. A subagent that is still active, or that created one that is, cannot be archived; wait until it finishes or interrupt it first.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "description": "The name of an agent created under you, as shown by list_agents: your direct child or a deeper descendant."
+    }
+  },
+  "required": [
+    "agent"
+  ]
+}
+```
+
+Source: [`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+### `list_archived_agents`
+
+List the archived subagents you can restore: those created by you and by active subagents under you. Rows carry the id that restore_agent takes, the name the subagent had, and its description.
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+Source: [`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+### `restore_agent`
+
+Bring an archived subagent back with its conversation, so that list_agents shows it and send_message can continue it. If another subagent uses its name now, it returns under a numbered name. Returns the name to address it by.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The id shown by list_archived_agents or returned by archive_agent."
+    }
+  },
+  "required": [
+    "id"
+  ]
+}
+```
+
+Source: [`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+The optional subagent archive bundle registers these tools; they reach only subagents created by the caller or below it.
 
 <a id="deepseek-aidsh-tool-session-control"></a>
 

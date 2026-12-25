@@ -35,6 +35,7 @@ import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import * as ToolSessionControl from '@deepseek-ai/dsh-tool-session-control'
+import { registerArchiveTools, type ArchiveOperations } from '@deepseek-ai/dsh-subagent-archive/src/tools.ts'
 import * as ToolWorktree from '@deepseek-ai/dsh-experimental-tool-worktree'
 import { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentLimits, ImageAttachmentRef, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
@@ -228,6 +229,19 @@ const TOOL_PACKAGES: ToolPackage[] = [
       return Promise.resolve()
     },
     note: 'Read messages, history pages, and the media of the chats the caller may use, explicitly publish markdown messages, replies, or files, and read one image or one file of a message. `tools.readOnly` registers only the reads. Assistant output remains private unless the session streams replies; uncertain sends are never automatically repeated.',
+  },
+  {
+    pkg: '@deepseek-ai/dsh-subagent-archive',
+    dir: 'subagent-archive',
+    source: 'packages/experimental/subagent-archive/src/tools.ts',
+    requires: ['ctx.tools', 'ctx.subagents', 'ctx.sessions', 'ctx.subagentArchive', 'a calling Agent'],
+    writes: ['tool/call', 'plugin:subagent-archive/archived', 'plugin:subagent-archive/restored', 'tool/result'],
+    mount(ctx) {
+      // Schema harvest never executes a tool, so the archive operations are an empty stub.
+      registerArchiveTools(ctx, {} as ArchiveOperations)
+      return Promise.resolve()
+    },
+    note: 'The optional subagent archive bundle registers these tools; they reach only subagents created by the caller or below it.',
   },
   {
     pkg: '@deepseek-ai/dsh-tool-session-control',

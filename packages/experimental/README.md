@@ -42,7 +42,7 @@ Promotion requires a named product role, documented public behavior and limitati
 | [`session-search`](session-search/README.md) | Optional experimental global session search tools | — |
 | [`session-auto-resume`](session-auto-resume/README.md) | Optional resumption of the Sessions a Host restart interrupted, with a Web recovery card | `ctx.sessionAutoResume` |
 | [`sparse-session`](sparse-session/README.md) | Optional limit of Sessions to the history their Agent's context uses, for less memory and faster opening | — |
-| [`subagent-archive`](subagent-archive/README.md) | Optional archiving of subagents, with reuse of their names | `ctx.subagentArchive` |
+| [`subagent-archive`](subagent-archive/README.md) | Optional archiving of subagents by the user and by agents, with reuse of their names | `ctx.subagentArchive` |
 | [`terminal-bundle`](terminal-bundle/README.md) | Optional global persistent terminal tools | — |
 | [`badge-skill-bundle`](badge-skill-bundle/README.md) | Optional powered-by-dsh badge skill | — |
 | [`session-titles-bundle`](session-titles-bundle/README.md) | Optional titles following human prompts in a conversation | — |

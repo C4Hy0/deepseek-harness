@@ -20,6 +20,7 @@
 | 工具包 | 模型可见名称 | 依赖 | 写入／影响 | 随产品发布的别名 | 部署说明 |
 | --- | --- | --- | --- | --- | --- |
 | `@deepseek-ai/dsh-im` | `im_history`, `im_members`, `im_read`, `im_read_file`, `im_read_image`, `im_reply`, `im_send`, `im_send_file` | `ctx.tools`, `ctx.im`, `ctx.systemPrompt`, `ctx.fs + ctx.workingDirectory (im_send_file)` | `tool/call`, `IM send receipts for publication`, `tool/result` | - | 读取调用方可使用的聊天中的消息、历史页与媒体，显式发布 markdown 消息、回复或文件，并读取消息中的一张图片或一个文件。`tools.readOnly` 只注册读取工具。除非会话以流式方式回复，否则助手输出保持私有；结果不确定的发送绝不会自动重试。 |
+| `@deepseek-ai/dsh-subagent-archive` | `archive_agent`、`list_archived_agents`、`restore_agent` | `ctx.tools`、`ctx.subagents`、`ctx.sessions`、`ctx.subagentArchive`、调用 Agent | `tool/call`、`plugin:subagent-archive/archived`、`plugin:subagent-archive/restored`、`tool/result` | - | 由可选的子智能体归档 bundle 注册这些工具；它们只能触及由调用方或其下级创建的子智能体。 |
 | `@deepseek-ai/dsh-tool-session-control` | `session_send_message` | `ctx.tools`、`ctx.sessionController`、`ctx.workspaceRegistry`、调用 Agent | `tool/call`、接收方的 `agent/inbox/spliced`、`tool/result` | - | dsh-web-app bundle 以禁用行挂载本包；Web Session controller 负责激活每个目标。 |
 | `@deepseek-ai/dsh-plugin-manager` | `plugin_manager` | `ctx.tools`, `ctx.pluginManager`, `ctx.sandboxPolicy` | `tool/call`, `tool/result`, `user/message` | - | - |
 | `@deepseek-ai/dsh-plugin-market` | `plugin_market` | `ctx.tools`, `ctx.pluginMarket` | `tool/call`, `tool/result` | - | - |
@@ -273,6 +274,67 @@
 来源：[`packages/experimental/im/src/tools.ts`](../packages/experimental/im/src/tools.ts)
 
 读取调用方可使用的聊天中的消息、历史页与媒体，显式发布 markdown 消息、回复或文件，并读取消息中的一张图片或一个文件。`tools.readOnly` 只注册读取工具。除非会话以流式方式回复，否则助手输出保持私有；结果不确定的发送绝不会自动重试。
+
+<a id="deepseek-aidsh-subagent-archive"></a>
+
+## `@deepseek-ai/dsh-subagent-archive`
+
+### `archive_agent`
+
+归档一个你不再需要其对话的子智能体。它以及它创建的每个子智能体都会离开 list_agents，且无法接收消息，它的名称可供新的子智能体使用。不会删除任何内容：restore_agent 可以将其恢复。仍在活动的子智能体，或创建了活动子智能体的子智能体，不能归档；请先等待其完成或将其中断。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "description": "The name of an agent created under you, as shown by list_agents: your direct child or a deeper descendant."
+    }
+  },
+  "required": [
+    "agent"
+  ]
+}
+```
+
+来源：[`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+### `list_archived_agents`
+
+列出你可以恢复的已归档子智能体：由你以及你之下的活动子智能体创建的子智能体。每行包含 restore_agent 所需的 id、该子智能体曾用的名称及其描述。
+
+```json
+{
+  "type": "object",
+  "properties": {}
+}
+```
+
+来源：[`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+### `restore_agent`
+
+恢复一个已归档的子智能体及其对话，使 list_agents 显示它，并可用 send_message 继续对话。如果另一个子智能体正在使用它的名称，它会以带编号的名称返回。返回用于指定它的名称。
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The id shown by list_archived_agents or returned by archive_agent."
+    }
+  },
+  "required": [
+    "id"
+  ]
+}
+```
+
+来源：[`packages/experimental/subagent-archive/src/tools.ts`](../packages/experimental/subagent-archive/src/tools.ts)
+
+由可选的子智能体归档 bundle 注册这些工具；它们只能触及由调用方或其下级创建的子智能体。
 
 <a id="deepseek-aidsh-tool-session-control"></a>
 

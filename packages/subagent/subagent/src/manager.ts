@@ -688,7 +688,7 @@ export class SubagentManager {
       }
       const [listed] = listedSubagents([entry], parent.projections?.values.subagentCatalogPresentation)
       if (listed === undefined) {
-        throw new SubagentError(`subagent "${header.id}" is archived; the user can restore it, or start a new subagent instead`, 'NOT_RESUMABLE')
+        throw new SubagentError(`subagent "${header.id}" is archived; restore it first, or start a new subagent instead`, 'NOT_RESUMABLE')
       }
       ancestors.unshift(parentId)
       names.unshift('name' in listed ? listed.name : undefined)

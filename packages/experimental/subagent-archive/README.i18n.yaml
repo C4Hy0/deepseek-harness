@@ -3,14 +3,14 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/experimental/subagent-archive/README.md
 /:
-  en: 9fc6a579140c166c
-  zh: ac5a0e717dcb528a
+  en: 9e9613a82a465083
+  zh: 4273fb3c601cfb98
 /deepseek-ai-dsh-subagent-archive:
   en: 5ff934b0a597ed1a
   zh: 27d29947519d66e3
 /deepseek-ai-dsh-subagent-archive/summary:
-  en: fb6d4800c60b4f55
-  zh: 32df6b702fa904a4
+  en: 6d9e57b5cfffb4c1
+  zh: f90e469b82b2bc20
 /deepseek-ai-dsh-subagent-archive/table-of-contents:
   en: 3460b3e585e0c020
   zh: 0230b5c949979684
@@ -20,6 +20,9 @@
 /deepseek-ai-dsh-subagent-archive/use-this-package/what-archiving-does:
   en: a295496369ab5957
   zh: 15b266a8b272601f
+/deepseek-ai-dsh-subagent-archive/use-this-package/agent-tools:
+  en: 142e5b5198faf524
+  zh: 607ffe267dc4450d
 /deepseek-ai-dsh-subagent-archive/use-this-package/remote-methods:
   en: 3b86959d21210663
   zh: 875cda2ec6a60b9f
@@ -30,17 +33,41 @@
   en: d87cc4e6e55a2eef
   zh: ad6266f74cd276e1
 /deepseek-ai-dsh-subagent-archive/understand-the-implementation/modules:
-  en: 35c089c2da8298a5
-  zh: 7ba3ff4ce7a77aa9
+  en: 931f1b1201ccdaa8
+  zh: a0b4c4a0df729e68
 /deepseek-ai-dsh-subagent-archive/model-experience:
   en: 215e7ba838619b7b
   zh: a311da3843709f90
+/deepseek-ai-dsh-subagent-archive/model-experience/tool-schema:
+  en: e4c7376d4f29dbd5
+  zh: 6b7a9eaf69c9ea53
+/deepseek-ai-dsh-subagent-archive/model-experience/tool-schema/what-the-model-sees:
+  en: 1713dffc243c1c07
+  zh: 10215fb01197d16e
+/deepseek-ai-dsh-subagent-archive/model-experience/tool-schema/token-effect:
+  en: ca443c7739c49b58
+  zh: 55ba3c5127ef547b
+/deepseek-ai-dsh-subagent-archive/model-experience/tool-schema/kv-cache-effect:
+  en: 0ad7af7efcd2435c
+  zh: 0f2d53d549e2dd3f
+/deepseek-ai-dsh-subagent-archive/model-experience/archive-results:
+  en: c2d765d59e08df3f
+  zh: 362805b3bf92694c
+/deepseek-ai-dsh-subagent-archive/model-experience/archive-results/what-the-model-sees:
+  en: 98253e7adc2d81c4
+  zh: 640c257ef4ef74f1
+/deepseek-ai-dsh-subagent-archive/model-experience/archive-results/token-effect:
+  en: 58aea72a92367306
+  zh: a893cc8bf936334b
+/deepseek-ai-dsh-subagent-archive/model-experience/archive-results/kv-cache-effect:
+  en: 4a629edb36a17e32
+  zh: 708d53edb4f6301b
 /deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results:
   en: 45784fc19cb1e45f
   zh: 9dd44b209e06efcd
 /deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results/what-the-model-sees:
-  en: a440fa5ae329b118
-  zh: af55f62f71cb8691
+  en: 2e2c26238c978357
+  zh: ad1109dc87bc2616
 /deepseek-ai-dsh-subagent-archive/model-experience/subagent-listing-and-lookup-results/token-effect:
   en: cf2bc29db5106b43
   zh: 0715b0d15a02c293
@@ -48,8 +75,8 @@
   en: 05d5e88eb770ab95
   zh: d78ae79cefb3e00d
 /deepseek-ai-dsh-subagent-archive/known-limitations-and-deferred-work:
-  en: ed5d664d4c43d433
-  zh: 0d20ce8fc44eb752
+  en: a7560ebaf00ff760
+  zh: 02b49d2133d6a960
 /deepseek-ai-dsh-subagent-archive/known-limitations-and-deferred-work/dev-note:
-  en: 88e1a5b0b237fb6c
-  zh: 77cfdb20ac0343d2
+  en: 9419b5b6fd09f649
+  zh: 41efa1ed9b05a91e

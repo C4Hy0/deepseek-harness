@@ -562,6 +562,7 @@
       "@deepseek-ai/dsh-session-auto-resume/types": ["./packages/experimental/session-auto-resume/src/types.ts"],
       "@deepseek-ai/dsh-subagent-archive/client": ["./packages/experimental/subagent-archive/src/client/index.ts"],
       "@deepseek-ai/dsh-subagent-archive/types": ["./packages/experimental/subagent-archive/src/types.ts"],
+      "@deepseek-ai/dsh-subagent-archive/src/*": ["./packages/experimental/subagent-archive/src/*"],
       "@deepseek-ai/dsh-compaction-image-offload/projection": ["./packages/compaction/compaction-image-offload/src/projection.ts"],
       "@deepseek-ai/dsh-session-format-catalog/message-projections": ["./packages/session/session-format-catalog/src/message-projections.ts"],
       "@deepseek-ai/dsh-native-command/types": ["./packages/util/native-command/src/types.ts"],

@@ -383,7 +383,7 @@ describe('Session data that cannot substitute its events', () => {
     const stored = await storeSession(root, 'fixed')
     const { ctx } = await boot(root)
     const opened = await ctx.sessionData.open(SessionId('fixed'), { mode: 'read' })
-    const fixed: ReadonlySessionData = Object.create(opened, { substituteEvents: { value: undefined } })
+    const fixed = Object.create(opened, { substituteEvents: { value: undefined } }) as ReadonlySessionData
     const directory = join(root, 'unused')
     const result = await offloadReadonlyData(fixed, { ...limits, directory }, new AbortController().signal)
     expect(result).toEqual({ events: 0, bytes: 0 })

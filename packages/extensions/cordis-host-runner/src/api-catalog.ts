@@ -4520,6 +4520,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the states and meta per served key; `asOfSeq` is the log end.',
       },
       {
+        signature: 'createStateFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold',
+        description: 'Fold the registered states of a log without holding its events in memory.',
+        parameters: [{ name: 'header', description: 'header of the log.' }, { name: 'inheritedEventCount', description: 'number of leading events inherited from the fork parent.' }, { name: 'keys', description: 'optional key selection; omitted folds every registered key.' }],
+        returns: 'the fold, which starts before seq 0.',
+      },
+      {
         signature: 'getStatesFromCache( _header: SessionHeader, _keys?: SessionStateKeySelection, _options?: { readonly acceptLowerFormatVersion?: boolean }, ): SessionStateSnapshot | undefined',
         description: 'Read the stored states of a Session from the persisted cache: decodes the stored rows for `header`; runs no transition and opens no log. The record of `header.id` is accepted only when its lifecycle identity matches the header, and each row is decoded through the registered `stateVersion` and `stateSchema`. The base implementation serves nothing.',
         parameters: [{ name: '_header', description: 'the Session\'s header, the only identity witness.' }, { name: '_keys', description: 'optional key selection; omitted decodes every registered persisted key.' }, { name: '_options', description: '`acceptLowerFormatVersion: true` also accepts a record written under a lower Session format version than the header\'s; omitted, the record must carry the header\'s.' }],
@@ -8008,7 +8014,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ApiSessionAgentError',
-    declaration: 'export type ApiSessionAgentError = RemoteError<\'session/not-found\' | \'session/agent-busy\' | \'session/writer-held\' | \'gateway/internal\'>;',
+    declaration: 'export type ApiSessionAgentError = RemoteError<\'session/not-found\' | \'session/agent-busy\' | \'session/writer-held\' | \'session/log-too-large\' | \'gateway/internal\'>;',
   },
   {
     name: 'ApiSessionAgentResult',
@@ -8909,6 +8915,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DailyScheduleRecord',
     declaration: 'export interface DailyScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: \'daily\';\n    readonly title: string;\n    readonly prompt: string;\n    readonly time: string;\n    readonly timeZone: string;\n    readonly scheduledAt: string;\n}',
+  },
+  {
+    name: 'DecodedLogLimit',
+    declaration: 'export interface DecodedLogLimit {\n    readonly bytes: number;\n    readonly advice: string;\n}',
   },
   {
     name: 'DeepSeekApiKeyHeader',
@@ -12628,7 +12638,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionHistoryReduction',
-    declaration: 'export interface SessionHistoryReduction extends SessionLogReduction {\n    readCompleteHistory(): readonly SessionEvent[];\n}',
+    declaration: 'export interface SessionHistoryReduction extends SessionLogReduction {\n    visitCompleteHistory(visit: (event: SessionEvent) => void): void;\n}',
   },
   {
     name: 'SessionId',
@@ -12684,7 +12694,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionLogReducer',
-    declaration: 'export interface SessionLogReducer {\n    load(id: SessionId, access: SessionAccess): Promise<SavedReducedLog | undefined>;\n    reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>;\n    discard(id: SessionId, reason: \'deleted\' | \'unusable\'): void;\n}',
+    declaration: 'export interface SessionLogReducer {\n    readonly limit: DecodedLogLimit;\n    load(id: SessionId, access: SessionAccess): Promise<SavedReducedLog | undefined>;\n    reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>;\n    reduceStreamed(log: StreamedSessionLog): Promise<Omit<SavedReducedLog, \'position\'> | undefined>;\n    store(id: SessionId, copy: SavedReducedLog): void;\n    discard(id: SessionId, reason: \'deleted\' | \'unusable\'): void;\n}',
   },
   {
     name: 'SessionLogReducerRegistration',
@@ -12977,6 +12987,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionStateEntry',
     declaration: 'export interface SessionStateEntry<S> {\n    readonly value: S;\n    readonly meta: SessionStateMeta;\n    readonly error?: unknown;\n}',
+  },
+  {
+    name: 'SessionStateFold',
+    declaration: 'export interface SessionStateFold {\n    apply(event: SessionEvent): void;\n    snapshot(): SessionStateSnapshot;\n}',
   },
   {
     name: 'SessionStateHandle',
@@ -13525,6 +13539,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'StreamChunk',
     declaration: 'export type StreamChunk = {\n    type: \'block-start\';\n    index: number;\n    blockType: ContentBlockType;\n} | {\n    type: \'text-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'reasoning-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'tool-call-delta\';\n    index: number;\n    id: ToolCallId;\n    name?: string;\n    argumentsDelta: string;\n} | {\n    type: \'block-end\';\n    index: number;\n    block: ContentBlock;\n} | {\n    type: \'usage\';\n    usage: TokenUsage;\n} | {\n    type: \'finish\';\n    reason: FinishReason;\n    replayState?: ReplayEnvelope;\n    requestId?: ProviderRequestId;\n    traceId?: ProviderTraceId;\n};',
+  },
+  {
+    name: 'StreamedSessionLog',
+    declaration: 'export interface StreamedSessionLog {\n    readonly header: SessionHeader;\n    read(visit: (event: SessionEvent) => boolean): Promise<void>;\n}',
   },
   {
     name: 'SubagentActivation',

@@ -22,6 +22,7 @@ A **reduced log** has the same events as the stored log, but older ones have los
 The release packages gain these additions. Each does nothing until a plugin uses it:
 
 - `SessionPersistence.registerLogReducer(reducer)` lets one plugin reduce what handles return and supply a saved reduced copy of a stored prefix. The JSONL backend checks the copy's length and CRC-32 against the stored bytes and decodes only the rows after it. `open(id, access, { complete: true })` ignores the reducer, for forks and restoration.
+- `SessionLogReducer.limit` bounds the decoded text of an open. Above it, the backend lets the reducer read the stored events one at a time, twice: once to find the cut, once to fold the states and encode the reduced rows. The Session then opens through the resulting copy, with the ordinary validation. A log whose reduced rows exceed the limit is refused with a typed error.
 - `ReadonlySessionData.substituteEvents(events, reduction)` replaces held events, `reduction` reports the current reduction, and `restoreHistory()` reads the complete events back. `SessionData.shareLog` lets one substitution also reach the array of `Session`.
 - `SessionHistoryReduction.states` carries the registered states of the complete log. A state without a carried value folds from the stored log, never from emptied events, unless the reduction names it as one whose fold needs no removed content.
 - `session-data/history-changed` tells consumers that the available history of a Session moved. A followed Web stream ends on it, and the client opens a new one that replaces its window.
@@ -42,7 +43,18 @@ Queries, search, paging, export, and the log upload read `historyStart`.
 
 **Keep the released history readable for some consumers.** Export could read the complete log through `complete`. The requirement is that no reader offers it; the export therefore refuses and names the reason, which cannot be mistaken for a complete result.
 
+**Raise the heap limit and rely on swap.** Memory use then still grows with the log, a machine in swap stalls every Session, and the process is killed once swap is full.
+
+**Refuse every log above the limit.** It is simpler, but would lock the user out of exactly the Sessions this plugin is for. Streaming reduces most of them, and refusal remains for those whose available history does not fit.
+
+**Find the cut and reduce in one pass.** Which events lose content is known only after the last replacement, so one pass would have to keep the content or guess. A second read costs time, not memory.
+
+**Limit measured process memory instead of log text.** The heap also holds everything else the Host does, so the same Session would open or not depending on unrelated work.
+
 ## Consequences
+
+- Peak memory of an open grows with the limit and the number of events, not with the content of the log. Measured peaks are in the plugin's README.
+- The streamed path shares row admission and codec checks with the ordinary decoder. Relationships between events are validated on the reduced log, which keeps everything they compare.
 
 - With the plugin off, the additions cost an optional call per constructed Session and a check per read. Stored bytes and revisions are unchanged.
 - An event object is not guaranteed to stay the same object, or to keep its content, for the lifetime of a Session. `session/event` listeners receive events before any substitution.

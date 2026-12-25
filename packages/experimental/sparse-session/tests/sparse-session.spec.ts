@@ -2,7 +2,8 @@
  * Sparse Sessions over real storage, compaction, the Agent loop, queries, and
  * subagents. Runs with the plugin are compared with the same runs without it.
  */
-import { appendFile, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { appendFile, cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +16,7 @@ import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summar
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionLogReducer } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
@@ -86,8 +88,8 @@ async function boot(root: string, options: { sparse?: boolean; adapter?: MockAda
   return { ctx, adapter, engine, plugin }
 }
 
-function mountSparse(ctx: Context, root: string) {
-  return ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0, completeLogReuseMs: 20 })
+function mountSparse(ctx: Context, root: string, maxDecodedLogBytes = 64 * 1024 * 1024) {
+  return ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0, completeLogReuseMs: 20, maxDecodedLogBytes })
 }
 
 async function prompt(agent: Agent, text: string): Promise<void> {
@@ -398,11 +400,125 @@ describe('switching the plugin', () => {
   it('off, or closing a Session, cancels a reduction that has not started', async () => {
     const root = await temporaryRoot()
     const host = await boot(root, { sparse: false, adapter: script() })
-    const plugin = await host.ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000, completeLogReuseMs: 0 })
+    const plugin = await host.ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000, completeLogReuseMs: 0, maxDecodedLogBytes: 64 * 1024 * 1024 })
     const { agent, dispose } = await compacted(host, 'cancelled')
     await dispose()
     await plugin.dispose()
     expect(JSON.stringify(await agent.session.readEvents())).toContain(SECRET)
+  })
+})
+
+describe('a stored Session above the memory limit', () => {
+  /** Bytes between the reduced and the complete text of the conversation. */
+  const LIMIT = 24_000
+
+  async function openedWith(root: string, limit: number) {
+    const { ctx } = await boot(root, { sparse: false })
+    const plugin = await mountSparse(ctx, root, limit)
+    const data = await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
+    return { ctx, plugin, data }
+  }
+
+  /** The conversation with enough older text to exceed the limit, stored by a Host without the plugin. */
+  async function largeConversation(root: string): Promise<void> {
+    const host = await boot(root, { sparse: false, adapter: script() })
+    const { agent } = await host.ctx.agents.create({ sessionId: SessionId('conversation'), agentOptions })
+    await prompt(agent, `${SECRET} question ${randomBytes(30_000).toString('base64')}`)
+    await prompt(agent, `second ${'older history '.repeat(60)}`)
+    expect(await host.engine.compactNow(agent, new AbortController().signal)).not.toBeNull()
+    await prompt(agent, 'third')
+    await host.ctx.fiber.dispose()
+  }
+
+  it('opens reduced to the same events and states as one below it, and later from the saved copy', async () => {
+    const root = await temporaryRoot()
+    await largeConversation(root)
+    const stored = await storedLogs(root)
+    const small = await openedWith(root, 64 * 1024 * 1024)
+    const [events, states] = [await small.data.readEvents(), small.data.getStates()]
+    await small.plugin.dispose()
+    await small.ctx.fiber.dispose()
+
+    const large = await openedWith(root, LIMIT)
+    expect(large.data.reduction?.historyStart).toBe(small.data.reduction?.historyStart ?? events.length)
+    expect(await large.data.readEvents()).toEqual(events)
+    expect(large.data.getStates()).toEqual(states)
+    // The checkpoint, which quotes recent messages, comes after the history start.
+    expect(JSON.stringify(events.slice(0, small.data.reduction?.historyStart))).not.toContain(SECRET)
+    await vi.waitFor(async () => { expect(await readdir(join(root, 'copies'))).toHaveLength(1) })
+    await large.ctx.fiber.dispose()
+
+    const again = await boot(root, { sparse: false })
+    await mountSparse(again.ctx, root, LIMIT)
+    const streamed = vi.spyOn(SparseSessionReducer(again.ctx), 'reduceStreamed')
+    expect(await (await again.ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).readEvents()).toEqual(events)
+    expect(streamed).not.toHaveBeenCalled()
+    expect(await storedLogs(root)).toEqual(stored)
+  })
+
+  it('resumes an Agent that sends the same requests, saves a copy for the next resume, and stores a complete log', async () => {
+    const answers = () => new MockAdapter([textResponse('resumed')])
+    const roots = [await temporaryRoot(), await temporaryRoot()] as const
+    await largeConversation(roots[0])
+    await cp(join(roots[0], 'sessions'), join(roots[1], 'sessions'), { recursive: true })
+    const [plain, sparse] = [answers(), answers()]
+    for (const [root, adapter, limited] of [[roots[0], plain, false], [roots[1], sparse, true]] as const) {
+      const { ctx } = await boot(root, { sparse: false, adapter })
+      if (limited) await mountSparse(ctx, root, LIMIT)
+      const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })
+      expect(historyStart(agent.session) > 0).toBe(limited)
+      await prompt(agent, 'continue')
+      if (limited) {
+        const copies = SparseSessionReducer(ctx)
+        await vi.waitFor(async () => { expect(await copies.load(agent.id, 'write')).toBeDefined() })
+      }
+      await ctx.sessions.flush(agent.session)
+      await ctx.fiber.dispose()
+    }
+    expect(requests(sparse)).toEqual(requests(plain))
+    const [expected, stored] = [await storedEvents(roots[0], 'conversation'), await storedEvents(roots[1], 'conversation')]
+    expect(stored.map(event => event.type)).toEqual(expected.map(event => event.type))
+    expect(JSON.stringify(stored)).toContain(`${SECRET} question`)
+  })
+
+  it('is refused while even its available history is too large, leaves everything as it was, and opens after either remedy', async () => {
+    const root = await temporaryRoot()
+    await largeConversation(root)
+    const stored = await storedLogs(root)
+    const { ctx } = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('resumed')]) })
+    const refusing = await mountSparse(ctx, root, 500)
+    const refusal = { code: 'SESSION_LOG_TOO_LARGE', message: expect.stringContaining('raise maxDecodedLogBytes') as string }
+    await expect(ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).rejects.toMatchObject(refusal)
+    await expect(ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })).rejects.toMatchObject(refusal)
+    await expect(ctx.sessionQuery.readSession(SessionId('conversation'))).rejects.toMatchObject({
+      code: 'SESSION_QUERY_LOG_TOO_LARGE', message: expect.stringContaining('raise maxDecodedLogBytes') as string,
+    })
+    // One Session that does not open must not disable search in the others.
+    const other = await ctx.agentLoop.create(SessionId('other'), agentOptions)
+    other.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'findable' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    expect((await ctx.sessionQuery.searchSessions({ query: 'findable' })).items).toHaveLength(1)
+    expect([ctx.sessions.get(SessionId('conversation')), ctx.agents.get(SessionId('conversation'))]).toEqual([undefined, undefined])
+    const files = await storedLogs(root)
+    for (const [name, content] of Object.entries(stored)) expect(files[name]).toBe(content)
+    expect(await readdir(join(root, 'copies')).catch(() => [])).toEqual([])
+
+    await refusing.dispose()
+    const raised = await mountSparse(ctx, root, LIMIT)
+    expect((await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).reduction).toBeDefined()
+    expect((await ctx.sessionQuery.searchSessions({ query: 'third' })).items).toHaveLength(1)
+    await raised.dispose()
+    const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })
+    expect(JSON.stringify(await agent.session.readEvents())).toContain(`${SECRET} question`)
+    await prompt(agent, 'continue')
+  })
+
+  it('is refused when it was never compacted, because its whole history is in use', async () => {
+    const root = await temporaryRoot()
+    const host = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('one')]) })
+    const agent = await host.ctx.agentLoop.create(SessionId('conversation'), agentOptions)
+    await prompt(agent, randomBytes(30_000).toString('base64'))
+    await host.ctx.fiber.dispose()
+    await expect(openedWith(root, LIMIT)).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
   })
 })
 
@@ -459,7 +575,8 @@ describe('a reduction that cannot be trusted or stored', () => {
   it('drops the complete decoded log some time after a reader received the reduced one', async () => {
     const root = await temporaryRoot()
     await (await converse(root, false)).ctx.fiber.dispose()
-    const { ctx } = await boot(root)
+    const { ctx } = await boot(root, { sparse: false })
+    await ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0, completeLogReuseMs: 500, maxDecodedLogBytes: 64 * 1024 * 1024 })
     const release = vi.spyOn(ctx.sessionPersistence, 'releaseDecodedLog')
     await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
     expect(release).not.toHaveBeenCalled()
@@ -478,13 +595,13 @@ describe('a persistence backend without reduction', () => {
     }
     await ctx.plugin(PlainPersistence)
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    await ctx.plugin(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0, completeLogReuseMs: 0 })
+    await ctx.plugin(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0, completeLogReuseMs: 0, maxDecodedLogBytes: 64 * 1024 * 1024 })
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('cannot leave out older history'))
   })
 })
 
 /** The reducer the plugin registered with the backend of `ctx`. */
-function SparseSessionReducer(ctx: Context): { reduce(log: unknown): Promise<unknown> } {
-  const backend = ctx.sessionPersistence as object as { reducedLogs: { reducer: { reduce(log: unknown): Promise<unknown> } } }
+function SparseSessionReducer(ctx: Context): SessionLogReducer {
+  const backend = ctx.sessionPersistence as object as { reducedLogs: { reducer: SessionLogReducer } }
   return backend.reducedLogs.reducer
 }

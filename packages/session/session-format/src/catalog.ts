@@ -121,6 +121,22 @@ export function createSessionFormatCatalog(options: SessionFormatCatalogOptions)
     return encoded
   }
 
+  function createCurrentRowDecoder(
+    headerValue: unknown,
+    emit: (event: SessionFormatEvent) => void,
+  ): Pick<SessionFormatRestore, 'header' | 'decodeRow'> {
+    const { storedVersion, codec } = artifactCodec(headerValue)
+    if (storedVersion !== chain.currentVersion) {
+      throw new SessionFormatError(`expected current Session format v${chain.currentVersion}, got v${storedVersion}`)
+    }
+    const decoder = codec.createDecoder(headerValue, 'strict')
+    const context: SessionFormatMigrationContext = {
+      emitEvent: emit,
+      emitRun: (run) => { for (const event of run.expand()) emit(event) },
+    }
+    return { header: decoder.header, decodeRow: (row) => { decoder.decodeRow(row, context) } }
+  }
+
   function createRestore(
     headerValue: unknown,
     restoreOptions: SessionFormatRestoreOptions,
@@ -160,6 +176,7 @@ export function createSessionFormatCatalog(options: SessionFormatCatalogOptions)
     currentVersion: chain.currentVersion,
     readHeader,
     createRestore,
+    createCurrentRowDecoder,
     encodeCurrentHeader,
     encodeCurrentEvent: options.currentEncoder.encodeEvent.bind(options.currentEncoder),
   })

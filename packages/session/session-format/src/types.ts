@@ -213,6 +213,15 @@ export interface SessionFormatCatalog {
   readHeader(headerValue: unknown): SessionFormatHeaderReadResult
   /** Create one single-pass physical-row restore into current logical events. */
   createRestore(headerValue: unknown, options: SessionFormatRestoreOptions): SessionFormatRestore
+  /**
+   * Decode current physical rows one at a time without retaining the events.
+   * @param headerValue - physical header of the current version.
+   * @param emit - receives each logical event in file order.
+   * @returns the row decoder; it rejects a malformed or noncontiguous row.
+   */
+  createCurrentRowDecoder(
+    headerValue: unknown, emit: (event: SessionFormatEvent) => void,
+  ): Pick<SessionFormatRestore, 'header' | 'decodeRow'>
   /** Encode one current physical header record. */
   encodeCurrentHeader(header: SessionFormatHeader, inheritedEventCount: number): SessionFormatJsonObject
   /** Encode one current physical event record. */

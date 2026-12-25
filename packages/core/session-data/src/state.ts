@@ -17,6 +17,7 @@ import type {
   SessionStateKeySelection,
   SessionStateMeta,
   SessionStateRegistration,
+  SessionStateFold,
   SessionStateSnapshot,
   SessionStoredStateRows,
 } from './data.ts'
@@ -423,6 +424,62 @@ export class SessionStateRegistry {
     return cell
   }
 
+  /**
+   * Fold the complete stored events below a reduction into one cell. The read is slow and blocks, so every other live
+   * key that would need the same read, because it has no cell and no carried value yet, is folded along.
+   * @returns whether `cell` reflects all of these events.
+   */
+  private foldCompleteHistory(
+    def: ErasedStateDefinition, cell: StateCell, view: ReadonlySessionData, reduction: SessionHistoryReduction,
+  ): boolean {
+    const along = new Map<StateEntry, StateCell>()
+    for (const entry of this.entries.values()) {
+      const { key } = entry.def
+      if (entry.refs === 0 || entry.def === def || entry.cells.has(view)
+        || reduction.foldableStates.includes(key) || Object.hasOwn(reduction.states, key)) continue
+      along.set(entry, { state: entry.def.init(view.header, view.inheritedEventCount), observedSeq: -1 })
+    }
+    const targets = [{ def, cell }, ...[...along].map(([entry, other]) => ({ def: entry.def, cell: other }))]
+    try {
+      reduction.visitCompleteHistory((event) => {
+        for (const target of targets) applyNext(target.def, target.cell, event)
+      })
+    } catch (error: unknown) {
+      cell.failure ??= { error }
+      return false
+    }
+    for (const [entry, other] of along) entry.cells.set(view, other)
+    return cell.failure === undefined
+  }
+
+  /**
+   * Fold live keys over events that the caller reads one at a time and does not keep.
+   * @param header - header of the log.
+   * @param inheritedEventCount - number of leading events inherited from the fork parent.
+   * @param keys - optional key selection.
+   * @returns the fold.
+   */
+  createFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold {
+    const selected = selectedKeys(keys)
+    const cells = [...this.entries.values()]
+      .filter(entry => entry.refs > 0 && (selected === undefined || selected.has(entry.def.key)))
+      .map(({ def }) => ({ def, cell: { state: def.init(header, inheritedEventCount), observedSeq: -1 } as StateCell }))
+    let asOfSeq: SessionSeqCursor = -1
+    return {
+      apply: (event) => {
+        for (const { def, cell } of cells) applyNext(def, cell, event)
+        asOfSeq = event.seq
+      },
+      snapshot: () => ({
+        asOfSeq,
+        states: Object.fromEntries(cells.map(({ def, cell }) => [def.key, cell.state])),
+        meta: Object.fromEntries(cells.map(({ def, cell }): [string, SessionStateMeta] => [def.key, {
+          seq: cell.observedSeq, stateVersion: def.stateVersion, registered: true, error: cell.failure !== undefined,
+        }])),
+      }),
+    }
+  }
+
   /** Advance one existing cell through a contiguous Session prefix; a stopped cell stays where it is. */
   private advanceCell(
     def: ErasedStateDefinition,
@@ -431,20 +488,14 @@ export class SessionStateRegistry {
     throughSeq: SessionSeqCursor,
   ): void {
     if (cell.failure !== undefined || cell.observedSeq >= throughSeq) return
-    let history: readonly SessionEvent[] = []
     const { reduction } = view
     // Removed content would fold to a wrong state, so such a key folds the stored events instead.
     if (reduction !== undefined && cell.observedSeq + 1 < reduction.historyStart && !reduction.foldableStates.includes(def.key)) {
-      try {
-        history = reduction.readCompleteHistory()
-      } catch (error: unknown) {
-        cell.failure = { error }
-        return
-      }
+      if (!this.foldCompleteHistory(def, cell, view, reduction)) return
     }
     for (let seq = cell.observedSeq + 1; seq <= throughSeq; seq++) {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const event = history[seq] ?? view.eventAt(SessionSeq(seq))
+      const event = view.eventAt(SessionSeq(seq))
       /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
       if (event === undefined || event.seq !== seq) {
         throw new HarnessError(`session state ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`, SESSION_STATE_LOG_GAP)
@@ -457,5 +508,16 @@ export class SessionStateRegistry {
       }
       cell.observedSeq = SessionSeq(seq)
     }
+  }
+}
+
+/** Apply the event after a cell's last one; a transition that throws stops the cell there. */
+function applyNext(def: ErasedStateDefinition, cell: StateCell, event: SessionEvent): void {
+  if (cell.failure !== undefined || event.seq !== cell.observedSeq + 1) return
+  try {
+    cell.state = def.apply(cell.state, event)
+    cell.observedSeq = event.seq
+  } catch (error: unknown) {
+    cell.failure = { error }
   }
 }

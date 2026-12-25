@@ -31,7 +31,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 
 export type { SubagentCatalogInjected } from './SubagentCatalog.tsx'
 export type { SubagentHeaderLineageProps } from './SubagentHeaderLineage.tsx'
-export type { SubagentRowActionsInjected, SubagentRowActionsProps } from './SubagentRowActions.tsx'
+export type { SubagentRowActionOwnerProps, SubagentRowActionsInjected, SubagentRowActionsProps } from './SubagentRowActions.tsx'
 export type {
   SubagentReadOnlyComposerProps, SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
@@ -160,6 +160,7 @@ export function apply(ctx: ClientContext): void {
       name: 'conversation.session.panel.activity.item.actions',
       key: 'subagents',
       locale: NS,
+      children: { 'conversation.session.panel.subagent.actions': { kind: 'list', scope: 'session', inline: true } },
       inject: () => rowActions,
     }, SubagentRowActions),
   )

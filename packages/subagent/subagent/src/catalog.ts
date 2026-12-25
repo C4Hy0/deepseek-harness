@@ -16,7 +16,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { isAgentName } from './names.ts'
-import type { SubagentCatalogEntry } from './projection-types.ts'
+import type { SubagentCatalogEntry, SubagentCatalogPresentation } from './projection-types.ts'
 
 /** Catalog payload version emitted by local and external child creation. */
 export const SUBAGENT_CATALOG_VERSION = 3
@@ -191,4 +191,22 @@ export function catalogNames(entries: readonly SubagentCatalogEntry[]): Set<stri
     if ('name' in entry) names.add(entry.name)
   }
   return names
+}
+
+/**
+ * Apply a parent's presentation to its stored catalog.
+ * @param entries - the parent's complete catalog rows.
+ * @param presentation - archived children and shown names; undefined without a plugin that records them.
+ * @returns the rows to list, under their shown names; `entries` itself without a presentation.
+ */
+export function listedSubagents(
+  entries: readonly SubagentCatalogEntry[],
+  presentation: SubagentCatalogPresentation | undefined,
+): readonly SubagentCatalogEntry[] {
+  if (presentation === undefined) return entries
+  const archived = new Set(presentation.archived)
+  return entries.filter(entry => !archived.has(entry.id)).map((entry) => {
+    const name = presentation.names[entry.id]
+    return name === undefined || !('name' in entry) ? entry : { ...entry, name }
+  })
 }

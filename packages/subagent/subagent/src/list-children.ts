@@ -8,11 +8,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentListEntry } from './control-types.ts'
+import { listedSubagents } from './catalog.ts'
 import { SubagentError } from './error.ts'
 import { isAgentName, joinAgentPath } from './names.ts'
 import type { SubagentCatalogEntry } from './projection-types.ts'
 
 export type { SubagentListEntry } from './control-types.ts'
+
+const CATALOG_KEYS = ['subagentCatalog', 'subagentCatalogPresentation'] as const
 
 /** One catalog descendant with its direct parent and edge distance from the requested root. */
 export type SubagentDescendantListEntry = SubagentListEntry & {
@@ -29,19 +32,23 @@ export type SubagentDescendantListEntry = SubagentListEntry & {
  * @param ctx - context carrying the Session store, projections, and optional persistence and query services.
  * @param parentSessionId - parent whose direct children are requested.
  * @param signal - cancellation for stored reads.
- * @returns direct-child rows in parent catalog event order.
+ * @returns direct-child rows in parent catalog event order, without archived children.
  * @throws {@link SubagentError} when query or catalog projection is unavailable.
  */
 export async function listChildren(
   ctx: Context,
   parentSessionId: SessionId,
   signal?: AbortSignal,
-): Promise<SubagentCatalogEntry[]> {
+): Promise<readonly SubagentCatalogEntry[]> {
   const options = signal === undefined ? {} : { signal }
   // An unreadable projection falls back to the observation's normal Session diagnostics.
   const projected = await catalogProjection(ctx, parentSessionId, options).catch(() => undefined)
   if (!signal?.aborted && projected?.values.subagentCatalog !== undefined && !('error' in projected)) {
-    return projected.values.subagentCatalog
+    const { subagentCatalog, subagentCatalogPresentation } = projected.values
+    // A cache written before the archiving plugin was enabled has no presentation; the observation folds it.
+    if (subagentCatalogPresentation !== undefined || !ctx.sessionProjections.summaryKeys().has('subagentCatalogPresentation')) {
+      return listedSubagents(subagentCatalog, subagentCatalogPresentation)
+    }
   }
   const query = ctx.get('sessionQuery')
   if (query === undefined) {
@@ -58,17 +65,17 @@ export async function listChildren(
       'SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE',
     )
   }
-  return entries
+  return listedSubagents(entries, parent.projections?.values.subagentCatalogPresentation)
 }
 
-/** Read only the catalog key. A Session attached during the header lookup takes precedence. */
+/** Read only the catalog keys. A Session attached during the header lookup takes precedence. */
 async function catalogProjection(ctx: Context, id: SessionId, options: { signal?: AbortSignal }): Promise<ProjectionSnapshot | undefined> {
   const sessions = ctx.get('sessions')
   let live = sessions?.get(id)
   const stored = live === undefined ? await ctx.get('sessionPersistence')?.stat(id, options) : undefined
   live ??= sessions?.get(id)
-  if (live !== undefined) return ctx.sessionProjections.getProjections(live, ['subagentCatalog'])
-  if (stored?.header.id === id) return ctx.sessionProjections.getProjectionsFromCache(stored.header, ['subagentCatalog'])
+  if (live !== undefined) return ctx.sessionProjections.getProjections(live, CATALOG_KEYS)
+  if (stored?.header.id === id) return ctx.sessionProjections.getProjectionsFromCache(stored.header, CATALOG_KEYS)
   return undefined
 }
 
@@ -92,9 +99,9 @@ export async function listDescendants(
       'SUBAGENT_CONTROL_SESSION_STORE_UNAVAILABLE',
     )
   }
-  const readChildren = async (id: SessionId): Promise<SubagentCatalogEntry[]> => {
+  const readChildren = async (id: SessionId): Promise<readonly SubagentCatalogEntry[]> => {
     assertListingNotCancelled(signal)
-    let children: SubagentCatalogEntry[]
+    let children: readonly SubagentCatalogEntry[]
     try {
       children = await listChildren(ctx, id, signal)
     } catch (error) {
@@ -116,7 +123,7 @@ export async function listDescendants(
     visited.add(entry.id)
     const path = joinAgentPath(parentPath, 'name' in entry ? entry.name : undefined)
     const at = { parentId, depth, ...path === undefined ? {} : { path } }
-    let children: SubagentCatalogEntry[]
+    let children: readonly SubagentCatalogEntry[]
     try {
       children = entry.mode === 'external' ? [] : await readChildren(entry.id)
     } catch (error) {

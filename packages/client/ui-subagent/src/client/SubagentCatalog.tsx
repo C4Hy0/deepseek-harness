@@ -21,6 +21,22 @@ export type SubagentCatalogSnapshot = Omit<SessionProjectionSnapshot, 'values' |
   entries: (SessionProjectionMap['subagentCatalog'][number] & { activity: 'running' | 'inactive' })[]
 }
 
+/**
+ * List a Session's subagents as an optional archiving plugin presents them.
+ * @param values - the Session's projection values.
+ * @returns the unarchived catalog entries under their shown names, or undefined without a catalog.
+ */
+export function listedEntries(
+  { subagentCatalog, subagentCatalogPresentation }: SessionProjectionSnapshot['values'],
+): SessionProjectionMap['subagentCatalog'] | undefined {
+  if (subagentCatalogPresentation === undefined) return subagentCatalog
+  const { archived, names } = subagentCatalogPresentation
+  return subagentCatalog?.filter(entry => !archived.includes(entry.id)).map((entry) => {
+    const name = names[entry.id]
+    return name === undefined || !('name' in entry) ? entry : { ...entry, name }
+  })
+}
+
 /** Catalogs of every Session whose projections the Client holds. */
 export type Catalogs = Readonly<Record<SessionId, SubagentCatalogSnapshot>>
 
@@ -493,7 +509,8 @@ export function subagentActivities(
   const visited = new Set<SessionId>([sessionId])
 
   const visit = (parentSessionId: SessionId, ancestors: readonly string[]): void => {
-    const entries = projections[parentSessionId]?.values.subagentCatalog ?? []
+    const values = projections[parentSessionId]?.values
+    const entries = (values === undefined ? undefined : listedEntries(values)) ?? []
     for (const entry of entries) {
       if (visited.has(entry.id)) continue
       visited.add(entry.id)
@@ -566,7 +583,7 @@ export function deriveCatalogs(
   statuses: SessionStatusSnapshot,
 ): Catalogs {
   return Object.fromEntries(Object.entries(projections).map(([id, snapshot]) => {
-    const projected = snapshot.values.subagentCatalog
+    const projected = listedEntries(snapshot.values)
     const state = snapshot.state === 'idle'
       ? projected === undefined ? 'idle' : 'ready'
       : snapshot.state === 'migration-required' && projected !== undefined ? 'ready' : snapshot.state

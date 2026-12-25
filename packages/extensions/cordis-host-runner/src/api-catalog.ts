@@ -4639,8 +4639,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: 'releaseDecodedLog(_id: SessionId): void',
-        description: 'Drop the decoded copy of one stored log that the backend may keep in memory to speed up a repeated read. Stored files, open handles, and revisions are unaffected; the next read decodes the log again. The base implementation, for a backend that keeps no such copy, does nothing.',
+        description: 'Drop the decoded copies of one stored log that the backend or its open write handle may keep in memory to speed up a repeated read. Stored files and revisions are unaffected; the next read decodes the log again. The base implementation, for a backend that keeps no such copy, does nothing.',
         parameters: [{ name: '_id', description: 'the stored session whose decoded copy is dropped.' }],
+      },
+      {
+        signature: 'registerLogReducer(_reducer: SessionLogReducer): SessionLogReducerRegistration | undefined',
+        description: 'Let one plugin decide what handles return for older events. The registration is an effect on the calling context\'s fiber. While it lasts, `read` handles return reduced logs, `write` handles return a saved reduced log when one is suitable, and revisions differ from those of complete logs, so caches keyed by them reload. Appends, deletions, forks, and stored files are unaffected.',
+        parameters: [{ name: '_reducer', description: 'the only reducer of this backend.' }],
+        returns: 'the registration, or undefined from the base implementation, for a backend that always returns complete logs.',
+        throws: ['when another reducer is registered.'],
       },
       {
         signature: 'abstract capabilities(): SessionPersistenceCapabilities',
@@ -5406,6 +5413,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'subagentArchive',
+    summary: 'Host half of subagent archiving.',
+    description: 'Host half of subagent archiving.',
+    methods: [
+      {
+        signature: '@Remote({ name: \'archive\', resources: { session: request => request.parentSessionId } }) async archive(request: SubagentArchiveRequest): Promise<void>',
+        description: 'Remove an inactive subagent, and with it the subagents it created, from its parent\'s listings. Archiving an archived subagent changes nothing.',
+        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it.' }],
+        throws: ['{RemoteError} `subagentArchive/not-found`, `subagentArchive/active`, or the failure to open the parent.'],
+      },
+      {
+        signature: '@Remote({ name: \'restore\', resources: { session: request => request.parentSessionId } }) async restore(request: SubagentArchiveRequest): Promise<void>',
+        description: 'List an archived subagent again, under a numbered name when a sibling took its name meanwhile. Restoring a listed subagent changes nothing.',
+        parameters: [{ name: 'request', description: 'the subagent and the Session whose catalog holds it.' }],
+        throws: ['{RemoteError} `subagentArchive/not-found`, or the failure to open the parent.'],
+      },
+    ],
+  },
+  {
     key: 'subagentModelSelection',
     summary: 'Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.',
     description: 'Host settings owner whose current value authorizes explicit child routes and names the default child route in every Session.',
@@ -5447,6 +5473,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Start a local or external child.',
         parameters: [{ name: 'spec', description: 'task, backend, and result recipient.' }],
         returns: 'activation with a message id only for local children.',
+      },
+      {
+        signature: 'recordNamesWith(recorder: SubagentNameRecorder): () => void',
+        description: 'Let new children be shown under names that only archived children hold in their parent\'s stored catalog. The catalog then receives a unique numbered name, because a log that repeats a name cannot be opened.',
+        parameters: [{ name: 'recorder', description: 'stores a child\'s shown name on its parent; `subagentCatalogPresentation` must project it.' }],
+        returns: 'a disposer that ends the reuse; the calling plugin\'s unload runs it too.',
+      },
+      {
+        signature: 'restoredName(parent: Session, childId: SessionId): string | undefined',
+        description: 'Choose the name an archived child is shown under once it is listed again.',
+        parameters: [{ name: 'parent', description: 'live Session whose catalog holds the child.' }, { name: 'childId', description: 'archived child.' }],
+        returns: 'its previous name, a numbered variant when a sibling uses that one, or undefined for an unnamed child.',
+      },
+      {
+        signature: 'whileInactive<T>(childId: SessionId, operation: () => T | Promise<T>): Promise<T>',
+        description: 'Run an operation while a child cannot start, resume, or receive a message.',
+        parameters: [{ name: 'childId', description: 'child without running work.' }, { name: 'operation', description: 'operation to run.' }],
+        returns: 'the operation\'s result.',
+        throws: ['{SubagentError} `SUBAGENT_ACTIVE` when the child or one of its descendants is live.'],
       },
       {
         signature: 'rootOf(caller: Agent): Agent',
@@ -7437,12 +7482,12 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Original Session receiving the reminder.' }],
   },
   {
-    name: 'session-data/opened',
-    mode: 'parallel',
-    signature: '\'session-data/opened\'(data: ReadonlySessionData): Promise<void> | void',
-    summary: 'Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it.',
-    description: 'Stored Session data opened for reading, after its log passed validation and its stored states were restored, and before `open` returns it. The open awaits every listener; a listener failure is logged and does not fail the open. Write opens do not emit it.',
-    parameters: [{ name: 'data', description: 'the opened read-only data, which no reader holds yet.' }],
+    name: 'session-data/history-changed',
+    mode: 'emit',
+    signature: '\'session-data/history-changed\'(sessionId: SessionId | undefined): void',
+    summary: 'The readable history of Sessions changed without an append: older events lost their content in memory, or became complete again.',
+    description: 'The readable history of Sessions changed without an append: older events lost their content in memory, or became complete again. A consumer that shows or caches older events reads them again.',
+    parameters: [{ name: 'sessionId', description: 'the affected Session, or undefined when any stored Session may be affected.' }],
   },
   {
     name: 'session-telemetry/record',
@@ -11778,7 +11823,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadonlySessionData',
-    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    substituteEvents?(events: readonly SessionEvent[]): void;\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
+    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readonly reduction?: SessionHistoryReduction | undefined;\n    substituteEvents?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void;\n    restoreHistory?(): Promise<void>;\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
   },
   {
     name: 'ReadResultView',
@@ -11811,6 +11856,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RedactedSecret',
     declaration: 'export interface RedactedSecret {\n    path: string[];\n    set: boolean;\n}',
+  },
+  {
+    name: 'ReducedSessionLog',
+    declaration: 'export interface ReducedSessionLog {\n    readonly events: readonly SessionEvent[];\n    readonly reduction: SessionLogReduction;\n}',
+  },
+  {
+    name: 'ReducibleSessionLog',
+    declaration: 'export interface ReducibleSessionLog {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly events: readonly SessionEvent[];\n    readonly position?: StoredLogPosition;\n}',
   },
   {
     name: 'Registry',
@@ -12083,6 +12136,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SandboxRunner',
     declaration: 'export type SandboxRunner = typeof SANDBOX_RUNNERS[number];',
+  },
+  {
+    name: 'SavedReducedLog',
+    declaration: 'export interface SavedReducedLog {\n    readonly position: StoredLogPosition;\n    readonly rows: Buffer;\n    readonly reduction: SessionLogReduction;\n}',
   },
   {
     name: 'SaveFileAttachment',
@@ -12550,7 +12607,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionHandleReadResult',
-    declaration: 'export interface SessionHandleReadResult {\n    readonly eventState: SessionSeedEventState;\n    readonly events: readonly SessionEvent[];\n}',
+    declaration: 'export interface SessionHandleReadResult {\n    readonly eventState: SessionSeedEventState;\n    readonly events: readonly SessionEvent[];\n    readonly reduction?: SessionHistoryReduction;\n}',
   },
   {
     name: 'SessionHeader',
@@ -12563,6 +12620,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionHistoryRecord',
     declaration: 'export type SessionHistoryRecord = SessionEventEntry;',
+  },
+  {
+    name: 'SessionHistoryReduction',
+    declaration: 'export interface SessionHistoryReduction extends SessionLogReduction {\n    readCompleteHistory(): readonly SessionEvent[];\n}',
   },
   {
     name: 'SessionId',
@@ -12617,12 +12678,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionLogProcessorOptions = Omit<BatchLogRecordProcessorOptions, \'exporter\' | \'selfObsMeterProvider\'>;',
   },
   {
+    name: 'SessionLogReducer',
+    declaration: 'export interface SessionLogReducer {\n    load(id: SessionId, access: SessionAccess): Promise<SavedReducedLog | undefined>;\n    reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>;\n    discard(id: SessionId, reason: \'deleted\' | \'unusable\'): void;\n}',
+  },
+  {
+    name: 'SessionLogReducerRegistration',
+    declaration: 'export interface SessionLogReducerRegistration {\n    position(id: SessionId): Promise<StoredLogPosition | undefined>;\n    encodeRows(events: readonly SessionEvent[]): Buffer;\n    readable(header: SessionHeader, reduction: SessionLogReduction): SessionHistoryReduction;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'SessionLogReduction',
+    declaration: 'export interface SessionLogReduction {\n    readonly historyStart: SessionLogOffset;\n    readonly states: Readonly<Record<string, {\n        readonly ver: number;\n        readonly seq: SessionSeqCursor;\n        readonly val: unknown;\n    }>>;\n    readonly foldableStates: readonly string[];\n}',
+  },
+  {
     name: 'SessionLogReporter',
     declaration: 'export class SessionLogReporter {\n    constructor(options: SessionLogOptions);\n    reportSessionLogBatch(batch: SessionLogBatch): void;\n    stopPending(): void;\n    shutdown(): Promise<void>;\n}',
   },
   {
     name: 'SessionLogSnapshot',
-    declaration: 'export interface SessionLogSnapshot {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    events: SessionEvent[];\n}',
+    declaration: 'export interface SessionLogSnapshot {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    events: SessionEvent[];\n    historyStart: SessionLogOffset;\n}',
   },
   {
     name: 'SessionLogUploadExclusion',
@@ -12686,7 +12759,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionPersistenceOpenOptions',
-    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n    readonly complete?: boolean;\n}',
   },
   {
     name: 'SessionPersistenceReserveDeletionOptions',
@@ -13437,6 +13510,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface StoredImageAttachment {\n    ref: ImageAttachmentRef;\n    data: Uint8Array;\n}',
   },
   {
+    name: 'StoredLogPosition',
+    declaration: 'export interface StoredLogPosition {\n    readonly eventCount: number;\n    readonly byteLength: number;\n    readonly checksum: number;\n}',
+  },
+  {
     name: 'StreamableHttpConfig',
     declaration: 'export interface StreamableHttpConfig {\n    oauth?: McpOAuthConfig;\n    transport: \'streamable-http\';\n    serverName: string;\n    url: string;\n    headers: Record<string, string>;\n    toolCallTimeoutMs: number;\n    startupTimeoutMs?: number;\n    closeTimeoutMs: number;\n    expandTemplates: boolean;\n    failOnStartupError: boolean;\n    maxInstructionBytes?: number;\n    reconnect?: ReconnectConfig;\n    toolLoading: \'eager\' | \'on-demand\';\n    catalogDescriptionMaxLength: number;\n}',
   },
@@ -13451,6 +13528,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentActivationSpec',
     declaration: 'export interface SubagentActivationSpec extends Omit<SubagentStartRequest, \'label\' | \'signal\'> {\n    readonly provider: string;\n    readonly label: string;\n    readonly name?: string;\n    readonly childId?: SessionId;\n    readonly signal: AbortSignal;\n    readonly delivery: \'parent\' | \'caller\';\n}',
+  },
+  {
+    name: 'SubagentArchiveRequest',
+    declaration: 'export interface SubagentArchiveRequest {\n    readonly parentSessionId: SessionId;\n    readonly childSessionId: SessionId;\n}',
   },
   {
     name: 'SubagentCapabilities',
@@ -13487,6 +13568,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SubagentMemberNames',
     declaration: 'export interface SubagentMemberNames {\n    readonly self: string;\n    readonly parent?: string;\n}',
+  },
+  {
+    name: 'SubagentNameRecorder',
+    declaration: 'export type SubagentNameRecorder = (parent: Session, childId: SessionId, name: string) => void;',
   },
   {
     name: 'SubagentPromptReceipt',
@@ -13526,7 +13611,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SubagentRuntime',
-    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void>;\n    listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>;\n    @Remote({ name: \'prompt\', resources: { session: request => request.childSessionId } })\n    async prompt(request: /* …truncated — full shape in source */',
+    declaration: 'export class SubagentRuntime extends TypertRemoteService {\n    static Config;\n    static inject;\n    constructor(ctx: Context, private config: Config);\n    get maxActiveSubagents(): number;\n    resolveMaxDepth(configured?: number | \'provider-managed\'): number | undefined;\n    startActivation(spec: SubagentActivationSpec & {\n        readonly childId: SessionId;\n    }): Promise<SubagentActivation & {\n        readonly messageId: MessageId;\n    }>;\n    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>;\n    recordNamesWith(recorder: SubagentNameRecorder): () => void;\n    restoredName(parent: Session, childId: SessionId): string | undefined;\n    whileInactive<T>(childId: SessionId, operation: () => T | Promise<T>): Promise<T>;\n    rootOf(caller: Agent): Agent;\n    capacityOf(caller: Agent): SubagentCapacity;\n    namesOf(agent: Agent): SubagentMemberNames;\n    async resolveName(caller: Agent, name: string, signal: AbortSignal): Promise<SessionId>;\n    async waitForTreeWork(root: Agent): Promise<boolean>;\n    async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId>;\n    interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void;\n    async selectModel(childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal): Promise<ModelSelection>;\n    async drainDescendants(parents: readonly Agent[]): Promise<void> /* …truncated — full shape in source */',
   },
   {
     name: 'SubagentSelectModelReceipt',

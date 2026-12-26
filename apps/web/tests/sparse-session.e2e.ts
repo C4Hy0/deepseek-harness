@@ -5,11 +5,12 @@
  * context; after it is off, the page reaches the first message again. The
  * Agent keeps running and the stored log stays byte-identical throughout.
  */
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Locator } from 'playwright'
-import { expect, it, onTestFailed, vi } from 'vitest'
+import { expect, it, onTestFailed, onTestFinished, vi } from 'vitest'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as SparseSession from '../../../packages/experimental/sparse-session/src/index.ts'
@@ -128,7 +129,8 @@ it('shows Sessions from the copies that the plugin prepared in the background', 
     const { ctx } = scaffold
     const sessionId = await seedSession(scaffold, longHistory(), 'sparse-prepared-history')
     const stored = await storedLog(scaffold.persistenceRoot, sessionId)
-    const directory = join(scaffold.persistenceRoot, '..', 'sparse-session-copies')
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-web-sparse-session-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
     const plugin = await ctx.plugin(SparseSession, { directory, delayMs: 0 })
     await vi.waitFor(async () => {
       expect((await readdir(directory).catch(() => [])).filter(name => name.endsWith('.pages'))).toHaveLength(1)

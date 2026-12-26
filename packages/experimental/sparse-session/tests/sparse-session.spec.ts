@@ -494,7 +494,7 @@ describe('a stored Session above the memory limit', () => {
       code: 'SESSION_QUERY_LOG_TOO_LARGE', message: expect.stringContaining('raise maxDecodedLogBytes') as string,
     })
     // One Session that does not open must not disable search in the others.
-    const other = await ctx.agentLoop.create(SessionId('other'), agentOptions)
+    const other = (await ctx.agents.create({ sessionId: SessionId('other'), agentOptions })).agent
     other.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'findable' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
     expect((await ctx.sessionQuery.searchSessions({ query: 'findable' })).items).toHaveLength(1)
     expect([ctx.sessions.get(SessionId('conversation')), ctx.agents.get(SessionId('conversation'))]).toEqual([undefined, undefined])
@@ -515,7 +515,7 @@ describe('a stored Session above the memory limit', () => {
   it('is refused when it was never compacted, because its whole history is in use', async () => {
     const root = await temporaryRoot()
     const host = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('one')]) })
-    const agent = await host.ctx.agentLoop.create(SessionId('conversation'), agentOptions)
+    const agent = (await host.ctx.agents.create({ sessionId: SessionId('conversation'), agentOptions })).agent
     await prompt(agent, randomBytes(30_000).toString('base64'))
     await host.ctx.fiber.dispose()
     await expect(openedWith(root, LIMIT)).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })

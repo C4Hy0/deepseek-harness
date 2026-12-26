@@ -68,7 +68,7 @@ async function boot({ archive = true } = {}) {
   const plugin = archive ? await ctx.plugin(SubagentArchive) : undefined
   // The tools open no Session.
   cleanups.push(() => { expect(resolveAgent).not.toHaveBeenCalled(); return Promise.resolve() })
-  const lead = await ctx.agentLoop.create(SessionId('lead-session'), agentOptions)
+  const lead = (await ctx.agents.create({ sessionId: SessionId('lead-session'), agentOptions })).agent
   return { ctx, lead, plugin, adapter }
 }
 
@@ -163,7 +163,7 @@ describe('whose subagents a caller reaches', () => {
     const worker = await active(ctx, lead, 'worker')
     const helper = await start(ctx, worker, 'helper')
     const sibling = await start(ctx, lead, 'sibling')
-    const other = await ctx.agentLoop.create(SessionId('other-session'), agentOptions)
+    const other = (await ctx.agents.create({ sessionId: SessionId('other-session'), agentOptions })).agent
     const foreign = await start(ctx, other, 'foreign')
 
     for (const agent of ['lead', 'worker', worker.id, 'sibling', sibling, lead.id, foreign, other.id, 'unknown']) {

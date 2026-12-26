@@ -4606,10 +4606,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the states and meta per served key; `asOfSeq` is the log end.',
       },
       {
-        signature: 'createStateFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold',
+        signature: 'createStateFold( header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection, rows?: SessionStoredStateRows, ): SessionStateFold',
         description: 'Fold the registered states of a log without holding its events in memory.',
-        parameters: [{ name: 'header', description: 'header of the log.' }, { name: 'inheritedEventCount', description: 'number of leading events inherited from the fork parent.' }, { name: 'keys', description: 'optional key selection; omitted folds every registered key.' }],
-        returns: 'the fold, which starts before seq 0.',
+        parameters: [{ name: 'header', description: 'header of the log.' }, { name: 'inheritedEventCount', description: 'number of leading events inherited from the fork parent.' }, { name: 'keys', description: 'optional key selection; omitted folds every registered key.' }, { name: 'rows', description: 'stored values to continue from; a state without a usable row starts before seq 0.' }],
+        returns: 'the fold; a state ignores events other than the one after its last.',
       },
       {
         signature: 'getStatesFromCache( _header: SessionHeader, _keys?: SessionStateKeySelection, _options?: { readonly acceptLowerFormatVersion?: boolean }, ): SessionStateSnapshot | undefined',
@@ -8142,6 +8142,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AnalyticsPreset = \'creator\' | \'chat\' | \'ptc\' | \'minimal\' | \'standard\';',
   },
   {
+    name: 'AnalyzedSessionLog',
+    declaration: 'export interface AnalyzedSessionLog {\n    readonly reduction: SessionLogReduction;\n    readonly events: readonly SessionEvent[];\n}',
+  },
+  {
     name: 'AnonymousTranslationProvider',
     declaration: 'export type AnonymousTranslationProvider = \'google\' | \'bing\';',
   },
@@ -8163,7 +8167,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ApiSessionAgentError',
-    declaration: 'export type ApiSessionAgentError = RemoteError<\'session/not-found\' | \'session/agent-busy\' | \'session/writer-held\' | \'session/log-too-large\' | \'gateway/internal\'>;',
+    declaration: 'export type ApiSessionAgentError = RemoteError<\'session/not-found\' | \'session/agent-busy\' | \'session/writer-held\' | \'gateway/internal\'>;',
   },
   {
     name: 'ApiSessionAgentResult',
@@ -9068,10 +9072,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DailyScheduleRecord',
     declaration: 'export interface DailyScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: \'daily\';\n    readonly title: string;\n    readonly prompt: string;\n    readonly time: string;\n    readonly timeZone: string;\n    readonly scheduledAt: string;\n}',
-  },
-  {
-    name: 'DecodedLogLimit',
-    declaration: 'export interface DecodedLogLimit {\n    readonly bytes: number;\n    readonly advice: string;\n}',
   },
   {
     name: 'DeepSeekApiKeyHeader',
@@ -11834,6 +11834,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PreparedReferencedMessage {\n    content: ContentBlock[];\n    additionalContext?: UserMessage;\n}',
   },
   {
+    name: 'PreparedSessionLog',
+    declaration: 'export interface PreparedSessionLog {\n    readonly isRenewed: boolean;\n    readonly events: readonly SessionEvent[];\n    readonly reduction: SessionHistoryReduction;\n}',
+  },
+  {
+    name: 'PrepareSessionLogOptions',
+    declaration: 'export interface PrepareSessionLogOptions {\n    readonly signal?: AbortSignal;\n    readonly isBackground?: boolean;\n    readonly renew?: boolean;\n}',
+  },
+  {
     name: 'PresetDefinition',
     declaration: 'export interface PresetDefinition {\n    readonly id: string;\n    readonly name?: string;\n    readonly description?: string;\n    readonly order?: number;\n    readonly plugins: readonly (Omit<EntryOptions, \'id\' | \'disabled\'> & {\n        id?: string;\n        disabled?: EntryOptions[\'disabled\'] | JsExpr;\n    })[];\n}',
   },
@@ -12063,7 +12071,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ReadonlySessionData',
-    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readonly reduction?: SessionHistoryReduction | undefined;\n    substituteEvents?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void;\n    restoreHistory?(): Promise<void>;\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
+    declaration: 'export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readonly stored?: StoredSessionEvents | undefined;\n    readonly reduction?: SessionHistoryReduction | undefined;\n    replaceHistory?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void;\n    restoreHistory?(): Promise<void>;\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}',
   },
   {
     name: 'ReadResultView',
@@ -12096,14 +12104,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'RedactedSecret',
     declaration: 'export interface RedactedSecret {\n    path: string[];\n    set: boolean;\n}',
-  },
-  {
-    name: 'ReducedSessionLog',
-    declaration: 'export interface ReducedSessionLog {\n    readonly events: readonly SessionEvent[];\n    readonly reduction: SessionLogReduction;\n}',
-  },
-  {
-    name: 'ReducibleSessionLog',
-    declaration: 'export interface ReducibleSessionLog {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly events: readonly SessionEvent[];\n    readonly position?: StoredLogPosition;\n}',
   },
   {
     name: 'Registration',
@@ -12380,10 +12380,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SandboxRunner',
     declaration: 'export type SandboxRunner = typeof SANDBOX_RUNNERS[number];',
-  },
-  {
-    name: 'SavedReducedLog',
-    declaration: 'export interface SavedReducedLog {\n    readonly position: StoredLogPosition;\n    readonly rows: Buffer;\n    readonly reduction: SessionLogReduction;\n}',
   },
   {
     name: 'SaveFileAttachment',
@@ -12687,7 +12683,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionData',
-    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    shareLog?(log: SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}',
+    declaration: 'export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    shareLog?(replace: (prefix: readonly SessionEvent[]) => void): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}',
   },
   {
     name: 'SessionDataCreateOptions',
@@ -12902,6 +12898,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionLocation {\n    readonly kind: string;\n    readonly path: string;\n}',
   },
   {
+    name: 'SessionLogAnalysis',
+    declaration: 'export interface SessionLogAnalysis {\n    add(event: SessionEvent): void;\n    finish(events: readonly SessionEvent[]): SessionLogPlan;\n}',
+  },
+  {
     name: 'SessionLogBatch',
     declaration: 'export interface SessionLogBatch extends SessionLogBatchSessionFacts {\n    readonly sessionId: SessionId;\n    readonly formatVersion: number;\n    readonly afterSeq: number;\n    readonly throughSeq: number;\n    readonly environment?: Readonly<Record<string, string | number>>;\n    readonly batchId: string;\n    readonly purpose: string;\n    readonly events: readonly SessionLogBatchEvent[];\n    readonly severityNumber?: SeverityNumber;\n}',
   },
@@ -12914,6 +12914,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionLogBatchSessionFacts {\n    readonly cwd?: string;\n    readonly parentSessionId?: string;\n    readonly seedLength?: number;\n    readonly createdAt?: number;\n    readonly origin?: SessionOrigin;\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n    readonly modelName?: string;\n    readonly thinkingEffort?: string;\n}',
   },
   {
+    name: 'SessionLogMemory',
+    declaration: 'export interface SessionLogMemory {\n    readonly decodeBytes: number;\n    readonly inlineBytes: number;\n    readonly cacheBytes: number;\n}',
+  },
+  {
     name: 'SessionLogOffset',
     declaration: 'export type SessionLogOffset = BrandedNumber<\'SessionLogOffset\'>;',
   },
@@ -12922,16 +12926,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SessionLogOptions {\n    exporter: LogExporterOptions;\n    processor?: SessionLogProcessorOptions;\n    maxRequestBytes?: number;\n    scope: {\n        name: string;\n        version?: string;\n    };\n    resourceAttributes: Attributes;\n    onFailure: (message: string, error?: Error) => void;\n}',
   },
   {
+    name: 'SessionLogPlan',
+    declaration: 'export interface SessionLogPlan {\n    readonly historyStart: SessionLogOffset;\n    readonly surface: readonly SessionSeq[];\n    reduce(event: SessionEvent): SessionEvent;\n    describe(): {\n        add(event: SessionEvent): void;\n        finish(): SessionLogReduction;\n    };\n}',
+  },
+  {
     name: 'SessionLogProcessorOptions',
     declaration: 'export type SessionLogProcessorOptions = Omit<BatchLogRecordProcessorOptions, \'exporter\' | \'selfObsMeterProvider\'>;',
   },
   {
     name: 'SessionLogReducer',
-    declaration: 'export interface SessionLogReducer {\n    readonly limit: DecodedLogLimit;\n    load(id: SessionId, access: SessionAccess): Promise<SavedReducedLog | undefined>;\n    reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>;\n    reduceStreamed(log: StreamedSessionLog): Promise<Omit<SavedReducedLog, \'position\'> | undefined>;\n    store(id: SessionId, copy: SavedReducedLog): void;\n    discard(id: SessionId, reason: \'deleted\' | \'unusable\'): void;\n}',
+    declaration: 'export interface SessionLogReducer {\n    readonly directory: string;\n    readonly producer: string;\n    memory(): SessionLogMemory;\n    analyze(header: SessionHeader, inheritedEventCount: SessionLogOffset, base?: AnalyzedSessionLog): SessionLogAnalysis | undefined;\n}',
   },
   {
     name: 'SessionLogReducerRegistration',
-    declaration: 'export interface SessionLogReducerRegistration {\n    position(id: SessionId): Promise<StoredLogPosition | undefined>;\n    encodeRows(events: readonly SessionEvent[]): Buffer;\n    readable(header: SessionHeader, reduction: SessionLogReduction): SessionHistoryReduction;\n    dispose(): Promise<void>;\n}',
+    declaration: 'export interface SessionLogReducerRegistration {\n    prepare(id: SessionId, options?: PrepareSessionLogOptions): Promise<PreparedSessionLog | undefined>;\n    prune(ids: Iterable<SessionId>): Promise<void>;\n    suspend(): void;\n    dispose(): Promise<void>;\n}',
   },
   {
     name: 'SessionLogReduction',
@@ -13283,7 +13291,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionStateDefinition',
-    declaration: 'export interface SessionStateDefinition<K extends string, S> {\n    readonly key: K;\n    readonly init: (header: SessionHeader, inheritedEventCount: SessionLogOffset) => S;\n    readonly apply: (state: S, event: SessionEvent) => S;\n}',
+    declaration: 'export interface SessionStateDefinition<K extends string, S> {\n    readonly key: K;\n    readonly init: (header: SessionHeader, inheritedEventCount: SessionLogOffset) => S;\n    readonly apply: (state: S, event: SessionEvent) => S;\n    readonly eventTypes?: ReadonlySet<string>;\n}',
   },
   {
     name: 'SessionStateEntry',
@@ -13838,8 +13846,8 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface StoredImageAttachment {\n    ref: ImageAttachmentRef;\n    data: Uint8Array;\n}',
   },
   {
-    name: 'StoredLogPosition',
-    declaration: 'export interface StoredLogPosition {\n    readonly eventCount: number;\n    readonly byteLength: number;\n    readonly checksum: number;\n}',
+    name: 'StoredSessionEvents',
+    declaration: 'export interface StoredSessionEvents {\n    readonly events: readonly SessionEvent[];\n    ofTypes(types: ReadonlySet<string>, order?: \'oldest-first\' | \'newest-first\'): Iterable<SessionEvent>;\n}',
   },
   {
     name: 'StreamableHttpConfig',
@@ -13848,10 +13856,6 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'StreamChunk',
     declaration: 'export type StreamChunk = {\n    type: \'block-start\';\n    index: number;\n    blockType: ContentBlockType;\n} | {\n    type: \'text-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'reasoning-delta\';\n    index: number;\n    text: string;\n} | {\n    type: \'tool-call-delta\';\n    index: number;\n    id: ToolCallId;\n    name?: string;\n    argumentsDelta: string;\n} | {\n    type: \'block-end\';\n    index: number;\n    block: ContentBlock;\n} | {\n    type: \'usage\';\n    usage: TokenUsage;\n} | {\n    type: \'finish\';\n    reason: FinishReason;\n    replayState?: ReplayEnvelope;\n    requestId?: ProviderRequestId;\n    traceId?: ProviderTraceId;\n};',
-  },
-  {
-    name: 'StreamedSessionLog',
-    declaration: 'export interface StreamedSessionLog {\n    readonly header: SessionHeader;\n    read(visit: (event: SessionEvent) => boolean): Promise<void>;\n}',
   },
   {
     name: 'SubagentActivation',

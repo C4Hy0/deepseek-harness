@@ -1,4 +1,3 @@
-import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { Context } from '@deepseek-ai/cordis'
 import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createMessage } from '@deepseek-ai/dsh-llm'
@@ -153,14 +152,6 @@ describe('HistoryController passive reads', () => {
     vi.spyOn(f.ctx.sessionQuery, 'observeSession').mockRejectedValue({ code: 'SESSION_QUERY_ABORTED' })
     await expect(f.history.events({ address: f.address }, f.abort.signal)).rejects.toMatchObject({
       code: 'gateway/cancelled', message: 'Session read was cancelled',
-    })
-  })
-
-  it('passes on what to do when opening exceeds a memory limit', async () => {
-    const f = await fixture()
-    vi.spyOn(f.ctx.sessionQuery, 'observeSession').mockRejectedValue(new SessionQueryError('too large; raise it', 'SESSION_QUERY_LOG_TOO_LARGE'))
-    await expect(f.history.events({ address: f.address }, f.abort.signal)).rejects.toMatchObject({
-      code: 'session/log-too-large', message: 'too large; raise it', details: { sessionId: f.session.id },
     })
   })
 

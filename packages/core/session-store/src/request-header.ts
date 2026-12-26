@@ -72,6 +72,7 @@ export const requestHeaderStateDefinition = {
   key: 'requestHeader',
   init: () => null,
   apply: applyRequestHeader,
+  eventTypes: new Set(['request/header']),
 } satisfies SessionStateDefinition<'requestHeader', EpochHeader | null>
 
 /**
@@ -82,4 +83,5 @@ export const requestContextStateDefinition = {
   key: 'requestContext',
   init: () => null,
   apply: applyRequestContext,
+  eventTypes: new Set(['request/context']),
 } satisfies SessionStateDefinition<'requestContext', RequestContext | null>

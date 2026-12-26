@@ -6,7 +6,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, ContextSnapshotSection } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
-import { isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session'
+import { eventsOfTypes, isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import type { Context } from '@deepseek-ai/cordis'
 declare module '@deepseek-ai/dsh-llm' {
@@ -27,10 +27,10 @@ function sectionsOf(message: UserMessage): readonly ContextSnapshotSection[] | u
   return message.source.kind === SOURCE && message.source.form === 'snapshot' ? message.source.sections : undefined
 }
 
-/** Committed events from the newest backward; the restore scans stop at the first match. */
-function eventsNewestFirst(session: Session): readonly SessionEvent[] {
+/** Committed user messages from the newest backward; the restore scans stop at the first match. */
+function userMessagesNewestFirst(session: Session): Iterable<SessionEvent> {
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  return session.snapshotEvents().toReversed()
+  return eventsOfTypes(session.snapshotEvents(), new Set(['user/message']), 'newest-first')
 }
 
 /** Tracks the last retained runtime-context snapshot without owning its commit. */
@@ -45,7 +45,7 @@ export class RuntimeContextProjection {
    */
   constructor(ctx: Context, session: Session) {
     const surface = new Set(session.surface.nodes)
-    for (const event of eventsNewestFirst(session)) {
+    for (const event of userMessagesNewestFirst(session)) {
       if (event.type !== 'user/message' || !isOwned(event.data)) continue
       this.retained ??= null
       if (surface.has(event.seq)) {

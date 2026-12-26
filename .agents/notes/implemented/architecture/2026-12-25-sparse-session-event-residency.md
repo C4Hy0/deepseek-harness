@@ -21,17 +21,21 @@ A **reduced log** has the same events as the stored log, but older ones have los
 
 The release packages gain these additions. Each does nothing until a plugin uses it:
 
-- `SessionPersistence.registerLogReducer(reducer)` lets one plugin reduce what handles return and supply a saved reduced copy of a stored prefix. The JSONL backend checks the copy's length and CRC-32 against the stored bytes and decodes only the rows after it. `open(id, access, { complete: true })` ignores the reducer, for forks and restoration.
-- `SessionLogReducer.limit` bounds the decoded text of an open. Above it, the backend lets the reducer read the stored events one at a time, twice: once to find the cut, once to fold the states and encode the reduced rows. The Session then opens through the resulting copy, with the ordinary validation. A log whose reduced rows exceed the limit is refused with a typed error.
-- `ReadonlySessionData.substituteEvents(events, reduction)` replaces held events, `reduction` reports the current reduction, and `restoreHistory()` reads the complete events back. `SessionData.shareLog` lets one substitution also reach the array of `Session`.
+- `SessionPersistence.registerLogReducer(reducer)` lets one plugin decide what handles return for older events. The JSONL backend makes the copies, checks them against the stored bytes, and serves Sessions from them. `open(id, access, { complete: true })` ignores the reduction, for forks and restoration.
+- A copy is a file of independently compressed pages with an index. A small one is read into memory. A large one becomes a **paged event array** (`createPagedEvents`), which reads events when they are used, so that existing code indexes and walks a log as before while memory holds two bytes per event and a bounded cache.
+- A log that is too large to decode at once goes to pages while it is decoded. Every check that a complete log in memory would get runs event by event: the format's relationship checks can stop and continue (`V4RelationshipFold`), and the surface has a checkpoint. A copy stores both, so opening it repeats no work, and a log that grew is continued from its copy.
+- `ReadonlySessionData.replaceHistory(events, reduction)` puts equal events in place of the first ones, `reduction` reports the current reduction, and `restoreHistory()` reads the complete events back. `SessionData.shareLog` lets one replacement also reach the events of `Session`.
+- `eventsOfTypes` and `SessionStateDefinition.eventTypes` let searches and folds skip events by type, without reading them.
 - `SessionHistoryReduction.states` carries the registered states of the complete log. A state without a carried value folds from the stored log, never from emptied events, unless the reduction names it as one whose fold needs no removed content.
 - `session-data/history-changed` tells consumers that the available history of a Session moved. A followed Web stream ends on it, and the client opens a new one that replaces its window.
 
 Queries, search, paging, export, and the log upload read `historyStart`.
 
+The plugin supplies the memory limits from the memory that is free at the moment, without a setting, and prepares copies of stored Sessions in the background, except archived ones. No log is refused for its size.
+
 ## Alternatives considered
 
-**Read old payloads back from a private file.** The first version of the plugin did this. Every reader still offered the complete history, so scrolling, search, and projections read it back, opening a Session became slower instead of faster, and the disk held a second copy.
+**Keep all history and read it back from a private file.** The first version of the plugin did this for history that left the context. Every reader still offered it, so scrolling, search, and projections read it back, and opening became slower. Pages now hold history that the context uses, and opening does not read them.
 
 **Drop the older events and renumber the rest.** Validation, `eventAt(seq)`, surface replacements, and client cursors depend on the position of an event. Every one of them would need a second numbering, and an appended event could no longer refer to the stored log.
 
@@ -45,27 +49,32 @@ Queries, search, paging, export, and the log upload read `historyStart`.
 
 **Raise the heap limit and rely on swap.** Memory use then still grows with the log, a machine in swap stalls every Session, and the process is killed once swap is full.
 
-**Refuse every log above the limit.** It is simpler, but would lock the user out of exactly the Sessions this plugin is for. Streaming reduces most of them, and refusal remains for those whose available history does not fit.
+**Refuse logs above a configured limit.** An earlier version did this when even the reduced log was too large. It locked users out of Sessions that were never compacted, and asked them to know how much memory a log needs.
 
-**Find the cut and reduce in one pass.** Which events lose content is known only after the last replacement, so one pass would have to keep the content or guess. A second read costs time, not memory.
+**Load a window of events and the rest later.** Seqs, replacements, and folds refer to any earlier event, so every consumer would need an asynchronous path. An array that reads synchronously from a local file needs none; a page takes about a millisecond.
 
-**Limit measured process memory instead of log text.** The heap also holds everything else the Host does, so the same Session would open or not depending on unrelated work.
+**Read pages from the stored log itself.** It would save the disk space of the copies. Frames of the stored log follow appends, and a migrated log is one frame, so a single event could require decompressing all of it.
+
+**Keep the event objects and read only their content.** Millions of small events would still fill memory with their objects.
+
+**Relate the limits to total memory.** Free memory also reflects other programs, a container, and the heap limit of the process, which is what decides whether an allocation fails.
 
 ## Consequences
 
-- Peak memory of an open grows with the limit and the number of events, not with the content of the log. Measured peaks are in the plugin's README.
-- The streamed path shares row admission and codec checks with the ordinary decoder. Relationships between events are validated on the reduced log, which keeps everything they compare.
-
+- Peak memory of an open does not depend on the size of the log, except for two bytes per event, the seqs of its messages, and projections that keep an entry per turn. Measured peaks are in the plugin's README.
+- Copies of Sessions that were never compacted take about as much disk space as their logs.
+- Reading an event can fail while a Session is open, when its page on disk is damaged. The error names the condition; the stored log is not affected.
+- Code that copies a whole log, for example with `map` or by spreading, holds what it copies. Searches should use `eventsOfTypes`.
 - With the plugin off, the additions cost an optional call per constructed Session and a check per read. Stored bytes and revisions are unchanged.
 - An event object is not guaranteed to stay the same object, or to keep its content, for the lifetime of a Session. `session/event` listeners receive events before any substitution.
 - Revisions differ while a reducer is registered, so caches keyed by them, such as the search index, reload once after each switch.
 - A consumer that reads raw Session data and ignores `reduction` sees events with empty content. New consumers of old events have to check `historyStart`.
-- The stored bytes are still read and checksummed on every open. Skipping them needs a stored index, which would change the log format.
-- Restoring a live Session holds its complete log again, as without the plugin.
+- While the revision of a stored file is the one its copy names, its bytes are not read. Otherwise the prefix is checksummed.
+- After the plugin is switched off, live Sessions with large logs keep reading them from pages until they are closed.
 
 ## Testing
 
-The plugin's specs compare requests, token counts, states, and stored events of runs with and without it. The JSONL specs cover saved copies that match, are damaged, or precede a torn tail, for compressed and plain logs. The Web test watches an open page while the bundle is switched on and off.
+The plugin's specs compare requests, token counts, states, and stored events of runs with and without it. Limits are replaced so that small logs take the paths of large ones, and the results are compared with the same logs in memory. The JSONL specs cover copies that match, are damaged, are continued, or precede a torn tail, for compressed, plain, and older logs. The Web test watches an open page while the bundle is switched on and off.
 
 ## Related
 

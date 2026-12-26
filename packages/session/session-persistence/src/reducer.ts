@@ -1,131 +1,117 @@
 /**
- * Optional reduction of stored logs for readers: a plugin removes the content
- * of older events from what handles return, and saves reduced copies so a
- * later open decodes only the rest of the log. Stored logs are never changed.
+ * Optional reduction of stored logs: a plugin removes the content of older
+ * events from what handles return. The backend keeps copies in the plugin's
+ * directory, so that a later open reads only the rest of a log, and reads
+ * large logs from them page by page. Stored logs are never changed.
  * @module @deepseek-ai/dsh-session-persistence/reducer
  */
 
-import type { SessionEvent, SessionHeader, SessionHistoryReduction, SessionId, SessionLogOffset, SessionLogReduction } from '@deepseek-ai/dsh-session'
-import type { SessionAccess } from './handle.ts'
+import type { SessionEvent, SessionHeader, SessionHistoryReduction, SessionId, SessionLogOffset, SessionLogReduction, SessionSeq } from '@deepseek-ai/dsh-session'
 
-/** One committed prefix of a stored log file, identified by its bytes. */
-export interface StoredLogPosition {
-  /** Number of events the prefix stores. */
-  readonly eventCount: number
-  /** Physical length of the prefix. */
-  readonly byteLength: number
-  /** CRC-32 of the prefix. */
-  readonly checksum: number
+/** How much decoded log text the process can hold at the moment. */
+export interface SessionLogMemory {
+  /** Most text of a log without a copy, or after its copy, that is decoded at once; a larger one goes to pages on disk first. */
+  readonly decodeBytes: number
+  /** Most text of a copy whose events are all held; a larger one is read page by page. */
+  readonly inlineBytes: number
+  /** Most text of the pages kept for the next read, for all Sessions together. */
+  readonly cacheBytes: number
 }
 
-/** A complete decoded log offered for reduction. */
-export interface ReducibleSessionLog {
-  readonly header: SessionHeader
-  readonly inheritedEventCount: SessionLogOffset
-  /** Complete stored events, deeply frozen. */
-  readonly events: readonly SessionEvent[]
-  /** Position the events were decoded from; absent when a saved copy could not name it. */
-  readonly position?: StoredLogPosition
-}
-
-/** A reduced log: the same number of events, with content removed as `reduction` describes. */
-export interface ReducedSessionLog {
-  readonly events: readonly SessionEvent[]
-  readonly reduction: SessionLogReduction
-}
-
-/** A reduced copy of the stored prefix at `position`, saved by an earlier process or open. */
-export interface SavedReducedLog {
-  readonly position: StoredLogPosition
-  /** Rows of the reduced events, encoded by {@link SessionLogReducerRegistration.encodeRows}. */
-  readonly rows: Buffer
-  readonly reduction: SessionLogReduction
-}
-
-/** A complete stored log that is too large to decode at once; its events are read one at a time. */
-export interface StreamedSessionLog {
-  readonly header: SessionHeader
+/** What to keep of one log, decided after its last event. */
+export interface SessionLogPlan {
+  /** Seq from which every event stays complete; 0 keeps the complete log. */
+  readonly historyStart: SessionLogOffset
+  /** Surface of the complete log, to which the reduced log has to replay. */
+  readonly surface: readonly SessionSeq[]
   /**
-   * Read the complete stored events from seq 0. Every call covers the same events.
-   * @param visit - receives each deeply frozen event in order; return false to stop reading.
-   * @returns resolution after the last event.
+   * Reduce one event.
+   * @param event - complete or already reduced event of the log.
+   * @returns a deeply frozen event with the same seq, type, and time, or `event` itself.
    */
-  read(visit: (event: SessionEvent) => boolean): Promise<void>
+  reduce(event: SessionEvent): SessionEvent
+  /** @returns a fold that describes the reduced log after it received every reduced event in order. */
+  describe(): { add(event: SessionEvent): void; finish(): SessionLogReduction }
 }
 
-/** Most decoded log text that opening a Session may hold in memory. */
-export interface DecodedLogLimit {
-  /** Bytes of decoded rows. */
-  readonly bytes: number
-  /** What a user can do when a Session does not open within the limit, as the end of an error message. */
-  readonly advice: string
+/** Reads one complete log event by event and keeps none of them. */
+export interface SessionLogAnalysis {
+  /** @param event - next event, deeply frozen: from seq 0, or after the last event of the copy this analysis continues. */
+  add(event: SessionEvent): void
+  /**
+   * Decide what to keep.
+   * @param events - every event of the log, for further reads.
+   */
+  finish(events: readonly SessionEvent[]): SessionLogPlan
+}
+
+/** The copy an analysis continues. */
+export interface AnalyzedSessionLog {
+  readonly reduction: SessionLogReduction
+  /** Events of the copy, from seq 0. */
+  readonly events: readonly SessionEvent[]
 }
 
 /** Decides what handles return for older events. Registered through {@link SessionPersistence.registerLogReducer}. */
 export interface SessionLogReducer {
+  /** Private directory for copies and temporary pages; created when needed. */
+  readonly directory: string
+  /** Names the code that made a copy; the backend ignores copies made by another one. */
+  readonly producer: string
+  /** @returns the current memory limits; called for each open and each page read, so it has to be cheap. */
+  memory(): SessionLogMemory
   /**
-   * Limit for opening current-format logs that no saved copy covers, and for what follows a copy. A larger log is
-   * offered to {@link reduceStreamed} instead of being decoded at once, and is refused with `SessionLogTooLargeError`
-   * when its reduced form exceeds the limit too. Opens that decode without a copy run one after the other.
+   * Start reading one log.
+   * @param header - header of the log.
+   * @param inheritedEventCount - number of leading events inherited from the fork parent.
+   * @param base - copy to continue; omitted to read the log from seq 0.
+   * @returns the analysis, or undefined when `base` lacks something that only the complete log supplies.
    */
-  readonly limit: DecodedLogLimit
-  /**
-   * Look up a saved copy. The backend uses it only after its position matches
-   * the stored bytes and the combined log passes the ordinary validation.
-   * @param id - Session being opened.
-   * @param access - access of the handle that will serve the log; a copy may be unsuitable for `write`.
-   * @returns the saved copy, or undefined to decode the complete log.
-   */
-  load(id: SessionId, access: SessionAccess): Promise<SavedReducedLog | undefined>
-  /**
-   * Reduce a complete log that a `read` handle is about to serve.
-   * @param log - decoded log.
-   * @returns the reduced log, or undefined when nothing is removed.
-   */
-  reduce(log: ReducibleSessionLog): Promise<ReducedSessionLog | undefined>
-  /**
-   * Reduce a log that exceeds {@link limit} without holding its events.
-   * @param log - reads the stored events, as often as needed.
-   * @returns the rows and reduction for a saved copy of everything read, or undefined when the rows exceed the limit.
-   */
-  reduceStreamed(log: StreamedSessionLog): Promise<Omit<SavedReducedLog, 'position'> | undefined>
-  /**
-   * Keep a copy made by {@link reduceStreamed}, after the backend decoded and validated it.
-   * @param id - Session the copy belongs to.
-   * @param copy - the copy with its position; it suits `read`.
-   */
-  store(id: SessionId, copy: SavedReducedLog): void
-  /**
-   * Drop the saved copy of one log.
-   * @param id - Session whose copy is dropped.
-   * @param reason - `deleted` after the stored Session was deleted, `unusable` when its copy did not match or validate.
-   */
-  discard(id: SessionId, reason: 'deleted' | 'unusable'): void
+  analyze(header: SessionHeader, inheritedEventCount: SessionLogOffset, base?: AnalyzedSessionLog): SessionLogAnalysis | undefined
+}
+
+/** `HarnessError` code with which background preparation refuses a copy that would leave too little disk space for Session logs. */
+export const SESSION_COPY_NO_SPACE = 'SESSION_COPY_NO_SPACE'
+
+/** Options of {@link SessionLogReducerRegistration.prepare}. */
+export interface PrepareSessionLogOptions {
+  readonly signal?: AbortSignal
+  /** Rest between short periods of work, so that the process stays responsive; an open that needs the copy ends the rests. */
+  readonly isBackground?: boolean
+  /** Make a new copy even when the present one covers the stored log. */
+  readonly renew?: boolean
+}
+
+/** A log as its copy represents it. */
+export interface PreparedSessionLog {
+  /** Whether this call made the copy; false when the present one was sufficient. */
+  readonly isRenewed: boolean
+  /** Stored events from seq 0 on, deeply frozen; read from the copy when they are used if the log is large. */
+  readonly events: readonly SessionEvent[]
+  readonly reduction: SessionHistoryReduction
 }
 
 /** What a backend that supports reduction gives the registered reducer. */
 export interface SessionLogReducerRegistration {
   /**
-   * Store the accepted events of a Session this process writes and name the resulting prefix.
-   * @param id - Session with an open write handle.
-   * @returns the position, or undefined without an open writer or a complete stored log.
+   * Make sure that a stored log has a copy to open from. Takes no write ownership; events that a writer stores
+   * meanwhile stay out of the copy. Calls for the same Session join.
+   * @param id - stored Session.
+   * @param options - cancellation, pace, and whether to replace a sufficient copy.
+   * @returns the log, or undefined when nothing is stored.
+   * @throws when the log cannot be read or the copy cannot be written, and with code {@link SESSION_COPY_NO_SPACE} when
+   *   a background copy would leave too little disk space.
    */
-  position(id: SessionId): Promise<StoredLogPosition | undefined>
+  prepare(id: SessionId, options?: PrepareSessionLogOptions): Promise<PreparedSessionLog | undefined>
   /**
-   * Encode events the way the stored log encodes them.
-   * @param events - events in seq order.
-   * @returns the encoded rows.
+   * Remove copies and temporary files that belong to none of the given Sessions.
+   * @param ids - Sessions whose copies stay.
    */
-  encodeRows(events: readonly SessionEvent[]): Buffer
+  prune(ids: Iterable<SessionId>): Promise<void>
+  /** Return complete logs from now on, still without holding large ones in memory. */
+  suspend(): void
   /**
-   * Attach access to the complete stored events to a reduction.
-   * @param header - header of the Session.
-   * @param reduction - facts about the reduced log.
-   * @returns the reduction for Session data.
-   */
-  readable(header: SessionHeader, reduction: SessionLogReduction): SessionHistoryReduction
-  /**
-   * End the registration: handles opened afterwards return complete logs.
+   * End the registration: handles opened afterwards read logs as if there never was a reducer.
    * @returns a promise that resolves when the registration is released.
    */
   dispose(): Promise<void>

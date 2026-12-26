@@ -99,11 +99,14 @@ it('hides older messages from an open page while it is on and shows them again o
     expect(await unavailable.isDisabled()).toBe(true)
     expect(await message(TURNS / 2 + 1).count()).toBe(1)
     expect(await message(TURNS / 2 - 1).count()).toBe(0)
-    expect((await ctx.sessionQuery.searchEvents({ query: prompt(3).slice(0, 23), sessionId })).items).toEqual([])
+    const find = async (turn: number): Promise<number> =>
+      (await ctx.sessionSearch.searchSession({ sessionId, query: prompt(turn).slice(0, 23) })).items.length
+    expect([await find(3), await find(TURNS)]).toEqual([0, 1])
 
     expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, false)).toMatchObject({ application: 'applied', enabled: false })
     await vi.waitFor(() => { expect(agent.session.readonlyView().reduction).toBeUndefined() }, { timeout: 20_000 })
     await expect.poll(() => unavailable.count(), { timeout: 20_000 }).toBe(0)
+    expect(await find(3)).toBe(1)
     await scrollUpTo(message(1))
     expect(await agent.session.readEvents()).toEqual(original)
     expect(ctx.agents.get(sessionId)).toBe(agent)
@@ -118,31 +121,30 @@ it('hides older messages from an open page while it is on and shows them again o
   }
 }, 240_000)
 
-it('says why a Session does not open above the memory limit, and opens it once the plugin is gone', async () => {
+it('shows Sessions from the copies that the plugin prepared in the background', async () => {
   const scaffold = await launchWebScaffold({ profile: { packages: [] } })
   let browser: Browser | undefined
   try {
     const { ctx } = scaffold
-    const sessionId = await seedSession(scaffold, longHistory(), 'sparse-limited-history')
+    const sessionId = await seedSession(scaffold, longHistory(), 'sparse-prepared-history')
     const stored = await storedLog(scaffold.persistenceRoot, sessionId)
     const directory = join(scaffold.persistenceRoot, '..', 'sparse-session-copies')
-    const plugin = await ctx.plugin(SparseSession, { directory, delayMs: 0, completeLogReuseMs: 0, maxDecodedLogBytes: 2000 })
+    const plugin = await ctx.plugin(SparseSession, { directory, delayMs: 0 })
+    await vi.waitFor(async () => {
+      expect((await readdir(directory).catch(() => [])).filter(name => name.endsWith('.pages'))).toHaveLength(1)
+    }, { timeout: 20_000 })
 
     browser = await chromium.launch()
     const page = await newEnglishPage(browser)
     const tripwire = watchConsole(page)
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-sparse-session-limit'))
+    onTestFailed(() => saveFailureShot(page, 'web-e2e-sparse-session-prepared'))
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
     await page.locator('[role="treeitem"]').first().click()
     await page.locator('[role="treeitem"]').nth(1).click()
-    await page.getByText('memory limit of 2000 bytes of decoded log; raise maxDecodedLogBytes of the Sparse session plugin')
-      .first().waitFor({ timeout: 20_000 })
-    expect(await storedLog(scaffold.persistenceRoot, sessionId)).toEqual(stored)
+    await page.getByText(prompt(TURNS).slice(0, 24)).first().waitFor({ timeout: 20_000 })
 
     await plugin.dispose()
-    await page.reload({ waitUntil: 'load' })
-    if (await page.getByText(prompt(TURNS).slice(0, 24)).count() === 0) await page.locator('[role="treeitem"]').nth(1).click()
-    await page.getByText(prompt(TURNS).slice(0, 24)).first().waitFor({ timeout: 20_000 })
+    expect(await readdir(directory)).toEqual([])
     // Opening resumes the Session, which appends to its log as it always does.
     const [before = '', after = ''] = [stored, await storedLog(scaffold.persistenceRoot, sessionId)].map(files => Object.values(files)[0])
     const bytes = Buffer.from(before, 'base64')

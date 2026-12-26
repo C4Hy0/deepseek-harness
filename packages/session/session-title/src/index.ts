@@ -16,7 +16,7 @@ import type {
   Session,
   SessionEvent,
 } from '@deepseek-ai/dsh-session'
-import { SessionSeq } from '@deepseek-ai/dsh-session'
+import { eventsOfTypes, SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -255,7 +255,7 @@ function collectSessionTitleMessages(
   throughSeq?: SessionSeq,
 ): SessionTitleUserMessage[] {
   const messages: SessionTitleUserMessage[] = []
-  for (const event of events) {
+  for (const event of eventsOfTypes(events, new Set(['user/message']))) {
     if (throughSeq !== undefined && event.seq > throughSeq) break
     const message = sessionTitleUserMessageOf(event)
     if (message !== undefined) messages.push(message)
@@ -330,8 +330,8 @@ const titleSnapshotProjectionDefinition = {
  * @returns the latest immutable title snapshot, or `undefined`.
  */
 export function foldSessionTitle(events: readonly SessionEvent[]): SessionTitleSnapshot | undefined {
-  const event = events.findLast(item => item.type === 'session/title')
-  if (event === undefined) return undefined
+  const [event] = eventsOfTypes(events, new Set(['session/title']), 'newest-first')
+  if (event?.type !== 'session/title') return undefined
   return titleSnapshotFromState({
     title: event.data.title,
     messageSeqs: event.data.messageSeqs,

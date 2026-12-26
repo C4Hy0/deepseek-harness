@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { foldSurface } from '@deepseek-ai/dsh-session-store'
-import { findHistoryCut, reduceEvents, stripContent } from '../src/reduce.ts'
+import { HistoryCutFinder, reduceEvent, stripContent } from '../src/reduce.ts'
+import type { HistoryCut } from '../src/reduce.ts'
 
 const LONG = 'content '.repeat(20)
 
@@ -48,9 +49,9 @@ class Log {
   }
 
   reduced(): SessionEvent[] {
-    const cut = findHistoryCut(this.events)
+    const cut = cutOf(this.events)
     if (cut === undefined) throw new Error('no message left the context')
-    const events = reduceEvents(this.events, cut)
+    const events = this.events.map(event => reduceEvent(event, cut))
     expect(foldSurface(events).nodes).toEqual(foldSurface(this.events).nodes)
     return events
   }
@@ -58,14 +59,20 @@ class Log {
 
 const isComplete = (log: Log, events: readonly SessionEvent[], seq: SessionSeq): boolean => events[seq] === log.events[seq]
 
-describe('findHistoryCut', () => {
+function cutOf(events: readonly SessionEvent[]): HistoryCut {
+  const finder = new HistoryCutFinder()
+  for (const event of events) finder.add(event)
+  return finder.finish(events)
+}
+
+describe('HistoryCutFinder', () => {
   it('finds none while every message is in the context, also after a result was shortened in place', () => {
     const log = new Log()
     log.user()
     const { result } = log.step(1)
-    expect(findHistoryCut(log.events)).toBeUndefined()
+    expect(cutOf(log.events).historyStart).toBe(0)
     log.replace(result, result, 'tool/result', log.resultData(1, 'short'))
-    expect(findHistoryCut(log.events)).toBeUndefined()
+    expect(cutOf(log.events).historyStart).toBe(0)
   })
 
   it('starts the history after the last message that left, past the end markers of its step and turn', () => {
@@ -76,7 +83,7 @@ describe('findHistoryCut', () => {
     const start = log.push('compaction/start', { compactionId: 'c' })
     log.replace(first, result)
     log.step(2)
-    expect(findHistoryCut(log.events)?.historyStart).toBe(start)
+    expect(cutOf(log.events).historyStart).toBe(start)
   })
 
   it('keeps a retained tail readable and the messages of the latest answer in memory until the next one', () => {
@@ -86,7 +93,7 @@ describe('findHistoryCut', () => {
     const tail = log.user('kept by the compaction')
     const summary = log.replace(first, old.result)
     const pending = log.reduced()
-    expect(findHistoryCut(log.events)?.historyStart).toBe(tail)
+    expect(cutOf(log.events).historyStart).toBe(tail)
     // The latest answer was based on the prompt before it, so token accounting still reads both.
     expect([first, old.answer, old.call].map(seq => isComplete(log, pending, seq))).toEqual([true, true, true])
     expect(JSON.stringify(pending[old.result])).not.toContain(LONG)

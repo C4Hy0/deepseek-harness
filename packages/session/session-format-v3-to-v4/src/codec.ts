@@ -1,7 +1,10 @@
 /** V4 framing with native tool-role admission and released physical rows. */
 
 import { SessionFormatError, isSessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatCodec, SessionFormatCurrentEncoder, SessionFormatHeader, SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+import type {
+  SessionFormatCodec, SessionFormatCurrentEncoder, SessionFormatDecodedPrefix, SessionFormatEvent, SessionFormatHeader,
+  SessionFormatRecovery,
+} from '@deepseek-ai/dsh-session-format'
 import { releasedV2SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v2-to-v3'
 import { assertV4SourceRowAdmission } from './message-sources.ts'
 import { assertV4RetiredSyntax } from './retired-syntax.ts'
@@ -43,9 +46,9 @@ export const releasedV4SessionFormatCodec = Object.freeze({
     const [header, side] = physicalV2(value)
     return { ...releasedV2SessionFormatCodec.decodeHeader(header), ...side, version: 4 }
   },
-  createDecoder(value, recovery) {
+  createDecoder(value: unknown, recovery: SessionFormatRecovery, prefix?: SessionFormatDecodedPrefix) {
     const [header, side] = physicalV2(value)
-    const decoder = releasedV2SessionFormatCodec.createDecoder(header, recovery)
+    const decoder = releasedV2SessionFormatCodec.createDecoder(header, recovery, prefix)
     return {
       ...decoder,
       header: { ...decoder.header, ...side, version: 4 },

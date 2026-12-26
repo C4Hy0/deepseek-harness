@@ -3,6 +3,9 @@
 export { releasedV3SessionFormatCodec } from '@deepseek-ai/dsh-session-format-v2-to-v3'
 export * from './codec.ts'
 export * from './migration.ts'
-export { assertReleasedV4Header, assertReleasedV4Relationships, restoreReleasedV4Artifact } from './validation.ts'
+export {
+  assertReleasedV4Header, assertReleasedV4Relationships, assertTransformedV4Event, restoreReleasedV4Artifact, V4RelationshipFold,
+} from './validation.ts'
+export type { V4RelationshipState } from './validation.ts'
 export { historicalChildCatalogSource } from './facts.ts'
 export { RELEASED_V3_EVENT_TYPES } from './extension-identities.ts'

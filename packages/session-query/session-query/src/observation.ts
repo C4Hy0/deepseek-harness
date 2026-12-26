@@ -360,9 +360,6 @@ function mapPersistenceFailure(sessionId: SessionId, error: unknown): SessionQue
       { cause: error },
     )
   }
-  if (hasErrorName(error, 'SessionLogTooLargeError')) {
-    return new SessionQueryError(error.message, 'SESSION_QUERY_LOG_TOO_LARGE', { cause: error })
-  }
   return new SessionQueryError(
     `failed to observe session "${sessionId}": ${errorMessage(error)}`,
     'SESSION_QUERY_PERSISTENCE_FAILED',

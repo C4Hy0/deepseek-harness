@@ -1,35 +1,45 @@
-/** Log reduction in the JSONL backend: saved copies, complete views, revisions, and refused copies. */
+/** Logs served to a reducer's readers and writers, compared with the same logs without one. */
 import { randomBytes } from 'node:crypto'
-import { appendFile, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { crc32 } from 'node:zlib'
+import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
-import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { isPagedEvents, SessionId, SessionLogOffset, SessionSeq, storedSurface } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHistoryReduction } from '@deepseek-ai/dsh-session'
-import type { SavedReducedLog, SessionLogReducer, SessionLogReducerRegistration } from '@deepseek-ai/dsh-session-persistence'
-import SessionStore from '@deepseek-ai/dsh-session-store'
+import type { SessionLogMemory, SessionLogReducer, SessionLogReducerRegistration } from '@deepseek-ai/dsh-session-persistence'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore, { foldSurface } from '@deepseek-ai/dsh-session-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { meta, oneTurnLog } from '../../session-persistence/tests/contract.ts'
+import { meta } from '../../session-persistence/tests/contract.ts'
 import * as JsonlPersistence from '../src/index.ts'
-import { logPath } from '../src/format.ts'
-import { scanZstdFrames } from '../src/zstd.ts'
+import { generationLogPath, logPath } from '../src/format.ts'
+import { compressZstdFrame } from '../src/zstd.ts'
 
 const header = meta('reduced', '/work')
-const complete = oneTurnLog()
-const REDUCED_TIME = 1000
+const START = 700
+const HELD: SessionLogMemory = { decodeBytes: 1e9, inlineBytes: 1e9, cacheBytes: 1e6 }
+const PAGED: SessionLogMemory = { decodeBytes: 1000, inlineBytes: 0, cacheBytes: 100_000 }
 
-/** Stands for removed content: the first two events carry another time. */
-const reduceTimes = (events: readonly SessionEvent[]): SessionEvent[] =>
-  events.map(event => event.seq < 2 ? { ...event, time: REDUCED_TIME + event.seq } : event)
-const reduction = { historyStart: SessionLogOffset(2), states: {}, foldableStates: [] }
-const times = (events: readonly SessionEvent[]): number[] => events.map(event => event.time)
-const secondTurn: SessionEvent[] = [
-  { type: 'turn/start', seq: SessionSeq(6), time: 7, data: { turn: 2 } },
-  { type: 'turn/end', seq: SessionSeq(7), time: 8, data: { turn: 2, reason: { kind: 'completed' } } },
-]
+/** Closed turns with one message each; more text than one slice of the file, so that rows and frames cross slices. */
+const turns = (from: number, count: number): SessionEvent[] => Array.from({ length: count }, (_, index): SessionEvent[] => {
+  const turn = from + index
+  return [
+    { type: 'turn/start', seq: SessionSeq(turn * 3), time: 1, data: { turn: turn + 1 } },
+    {
+      type: 'user/message', seq: SessionSeq(turn * 3 + 1), time: 2, surfaceOp: 'append',
+      data: {
+        role: 'user', id: brandString<MessageId>(`m${String(turn)}`), source: { kind: 'user' },
+        content: [{ type: 'text', text: `${String(turn)} ${randomBytes(3000).toString('base64')}` }],
+      },
+    },
+    { type: 'turn/end', seq: SessionSeq(turn * 3 + 2), time: 3, data: { turn: turn + 1, reason: { kind: 'completed' } } },
+  ]
+}).flat()
+const complete = turns(0, 400)
+const withoutText = (event: SessionEvent): SessionEvent =>
+  event.type === 'user/message' && event.seq < START ? Object.freeze({ ...event, data: { ...event.data, content: [] } }) : event
 
 let root: string
 let contexts: Context[]
@@ -47,20 +57,30 @@ async function backend(compression: 'none' | 'zstd'): Promise<Context> {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
-  await ctx.plugin(JsonlPersistence, { root, compression })
+  await ctx.plugin(JsonlPersistence, { root: join(root, 'sessions'), compression })
   return ctx
 }
 
-/** A reducer without saved copies. */
-function reducer() {
-  return {
-    limit: { bytes: 1024 * 1024, advice: 'raise the limit' },
-    load: vi.fn<SessionLogReducer['load']>(() => Promise.resolve(undefined)),
-    reduce: vi.fn<SessionLogReducer['reduce']>(({ events }) => Promise.resolve({ events: reduceTimes(events), reduction })),
-    reduceStreamed: vi.fn<SessionLogReducer['reduceStreamed']>(() => Promise.resolve(undefined)),
-    store: vi.fn<SessionLogReducer['store']>(),
-    discard: vi.fn<SessionLogReducer['discard']>(),
-  }
+const copies = (): string => join(root, 'copies')
+const copyNames = async (): Promise<string[]> => (await readdir(copies()).catch(() => [])).filter(name => name.endsWith('.pages'))
+
+/** A reducer that removes message text before `start`, and counts the events it has to read. */
+function reducer(memory: SessionLogMemory, start = START, surface?: SessionSeq[]) {
+  const added = vi.fn<(event: SessionEvent) => void>()
+  const analyze = vi.fn<SessionLogReducer['analyze']>((_header, _cut, base) => {
+    const nodes = [...foldSurface(base?.events ?? []).nodes]
+    return {
+      add: (event) => {
+        added(event)
+        if (event.type === 'user/message') nodes.push(event.seq)
+      },
+      finish: () => ({
+        historyStart: SessionLogOffset(start), surface: surface ?? nodes, reduce: withoutText,
+        describe: () => ({ add: () => {}, finish: () => ({ historyStart: SessionLogOffset(start), states: {}, foldableStates: ['kept'] }) }),
+      }),
+    }
+  })
+  return { directory: copies(), producer: 'spec', memory: () => memory, analyze, added }
 }
 
 function register(ctx: Context, plugin: SessionLogReducer): SessionLogReducerRegistration {
@@ -69,357 +89,385 @@ function register(ctx: Context, plugin: SessionLogReducer): SessionLogReducerReg
   return registration
 }
 
+async function store(ctx: Context, events = complete): Promise<void> {
+  await using handle = await ctx.sessionPersistence.create(header)
+  for (let start = 0; start < events.length; start += 100) await handle.append(events.slice(start, start + 100))
+}
+
+async function read(ctx: Context, options: { access?: 'read' | 'write'; complete?: boolean } = {}) {
+  await using handle = await ctx.sessionPersistence.open(header.id, options.access ?? 'read', options)
+  return await handle.read()
+}
+
 function completeHistory(reduction: SessionHistoryReduction | undefined): SessionEvent[] {
   const events: SessionEvent[] = []
   reduction?.visitCompleteHistory((event) => { events.push(event) })
   return events
 }
 
-async function store(ctx: Context, events: readonly SessionEvent[] = complete): Promise<void> {
-  await using handle = await ctx.sessionPersistence.create(header)
-  await handle.append(events)
-}
+describe.each(['none', 'zstd'] as const)('a %s log', (compression) => {
+  const path = (): string => logPath(join(root, 'sessions'), '/work', header.id, compression)
+  const appended = turns(400, 1)
 
-async function readTimes(ctx: Context, options: { complete?: boolean } = {}): Promise<number[]> {
-  await using handle = await ctx.sessionPersistence.open(header.id, 'read', options)
-  return times((await handle.read()).events)
-}
+  describe.each([['held in memory', HELD, false], ['read in pages', PAGED, true]] as const)('%s', (_mode, memory, isPaged) => {
+    it('is served reduced to readers and complete on request, and its copy later serves readers and writers', async () => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const before = await readFile(path())
+      const plugin = reducer(memory)
+      const registration = register(ctx, plugin)
+      const first = await read(ctx)
+      expect(first.events).toEqual(complete.map(withoutText))
+      expect(first.reduction).toMatchObject({ historyStart: START, foldableStates: ['kept'] })
+      expect(completeHistory(first.reduction)).toEqual(complete.slice(0, START))
+      const whole = await read(ctx, { complete: true })
+      expect(whole.events).toEqual(complete)
+      expect(isPagedEvents(whole.events)).toBe(isPaged)
 
-describe.each(['none', 'zstd'] as const)('a %s log with a registered reducer', (compression) => {
-  const path = (): string => logPath(root, '/work', header.id, compression)
+      await registration.prepare(header.id)
+      expect(await copyNames()).toHaveLength(1)
+      plugin.added.mockClear()
+      ctx.sessionPersistence.releaseDecodedLog(header.id)
+      const copied = await read(ctx)
+      expect(isPagedEvents(copied.events)).toBe(isPaged)
+      expect(copied.events).toEqual(first.events)
+      expect(copied.events.every(event => Object.isFrozen(event) && Object.isFrozen(event.data))).toBe(true)
+      expect(await registration.prepare(header.id)).toMatchObject({ isRenewed: false, reduction: { historyStart: START } })
+      {
+        await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+        expect((await writer.read()).events).toEqual(first.events)
+        await writer.append(appended)
+      }
+      // What was stored after the copy is read from the log.
+      expect((await read(ctx)).events).toEqual([...first.events, ...appended])
+      expect(plugin.added).not.toHaveBeenCalled()
+      expect((await readFile(path())).subarray(0, before.length).equals(before)).toBe(true)
+      expect((await read(await backend(compression))).events).toEqual([...complete, ...appended])
+    })
 
-  /** The copy a reducer would save of the stored file as it is now. */
-  async function savedCopy(registration: SessionLogReducerRegistration, events = complete): Promise<SavedReducedLog> {
-    const bytes = await readFile(path())
-    return {
-      position: { eventCount: events.length, byteLength: bytes.length, checksum: crc32(bytes) },
-      rows: registration.encodeRows(reduceTimes(events)), reduction,
-    }
-  }
+    it('recovers a torn tail like a complete read does, before and after a copy exists', async () => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const whole = (await stat(path())).size
+      await appendFile(path(), (await readFile(path())).subarray(whole - 3000, whole - 1000))
+      if (compression === 'zstd') {
+        await truncate(path(), whole)
+        await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+        await writer.append(appended)
+        await truncate(path(), (await stat(path())).size - 40)
+      }
+      const expected = (await read(await backend(compression))).events
+      const registration = register(ctx, reducer(memory))
+      for (const _round of ['without a copy', 'with a copy']) {
+        expect((await read(ctx)).events).toEqual(expected.map(withoutText))
+        await registration.prepare(header.id)
+        ctx.sessionPersistence.releaseDecodedLog(header.id)
+      }
+      {
+        await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+        expect((await writer.read()).events).toEqual(expected.map(withoutText))
+        await writer.append(turns(400, 2).slice(expected.length - complete.length))
+      }
+      const repaired = (await read(await backend(compression))).events
+      expect(repaired.slice(0, complete.length)).toEqual(complete)
+      expect(repaired).toHaveLength(complete.length + 6)
+    })
 
-  it('serves readers the reduced log, and complete events to an open that asks for them', async () => {
-    const ctx = await backend(compression)
-    await store(ctx)
-    const plugin = reducer()
-    register(ctx, plugin)
-    await using handle = await ctx.sessionPersistence.open(header.id, 'read')
-    const read = await handle.read()
-    expect(times(read.events)).toEqual([1000, 1001, 3, 4, 5, 6])
-    expect(read.reduction?.historyStart).toBe(2)
-    expect(completeHistory(read.reduction)).toEqual(complete.slice(0, 2))
-    expect(plugin.reduce).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      position: { eventCount: 6, byteLength: (await readFile(path())).length, checksum: crc32(await readFile(path())) },
-    }))
-    expect(await readTimes(ctx, { complete: true })).toEqual(times(complete))
-    // The next reader reuses the reduced log.
-    await readTimes(ctx)
-    expect(plugin.reduce).toHaveBeenCalledOnce()
+    it('stays complete when nothing is removed, and when the reduced log would replay to another surface', async () => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+      const unreduced = register(ctx, reducer(memory, 0))
+      expect((await read(ctx)).events).toEqual(complete)
+      await unreduced.prepare(header.id)
+      expect((await read(ctx)).reduction?.historyStart ?? 0).toBe(0)
+      expect(warn).not.toHaveBeenCalled()
+      await unreduced.dispose()
+
+      const wrong = register(ctx, { ...reducer(memory, START, [SessionSeq(1)]), producer: 'wrong' })
+      expect((await read(ctx)).events).toEqual(complete)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeps its complete history'))
+      const prepared = await wrong.prepare(header.id)
+      expect(prepared?.reduction.historyStart).toBe(0)
+      expect(prepared?.events).toEqual(complete)
+    })
+
+    it.each([
+      ['was damaged', async (copy: string) => { await truncate(copy, 300) }],
+      ['stands for another log', async (_copy: string) => {
+        const file = await open(path(), 'r+')
+        await file.write((await readFile(path())).subarray(0, 1), 0, 1, 0)
+        await file.close()
+        await rm(path())
+        await store(await backend(compression), complete.slice(0, 900))
+      }],
+    ])('is read again when its copy %s', async (_case, damage) => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const registration = register(ctx, reducer(memory))
+      await registration.prepare(header.id)
+      const [name = ''] = await copyNames()
+      await damage(join(copies(), name))
+      const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+      const expected = (await read(await backend(compression))).events
+      expect((await read(ctx)).events).toEqual(expected.map(withoutText))
+      expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('is not used, and a new one will be made'))
+      await registration.prepare(header.id)
+      expect((await registration.prepare(header.id))?.isRenewed).toBe(false)
+    })
+
+    it('reports a damaged log like a complete read does, and makes no copy of it', async () => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const bytes = await readFile(path())
+      // Newlines inside a row leave rows that do not parse; inside a frame they break its checksum.
+      bytes.fill(0x0A, 500_000, 500_040)
+      await writeFile(path(), bytes)
+      const expected = { name: 'SessionPersistenceCorruptionError', message: expect.stringContaining(`raw log: ${path()}`) as string }
+      await expect(read(await backend(compression))).rejects.toMatchObject(expected)
+      const registration = register(ctx, reducer(memory))
+      await expect(read(ctx)).rejects.toMatchObject(expected)
+      await expect(registration.prepare(header.id)).rejects.toMatchObject(expected)
+      expect(await readdir(copies())).toEqual([])
+    })
+
+    it('returns complete logs once the reducer is suspended, and as without one once it is gone', async () => {
+      const ctx = await backend(compression)
+      await store(ctx)
+      const registration = register(ctx, reducer(memory))
+      const revision = async (): Promise<unknown> => (await ctx.sessionPersistence.stat(header.id))?.revision
+      const reducedRevision = await revision()
+      await registration.prepare(header.id)
+      registration.suspend()
+      const suspended = await read(ctx)
+      expect(suspended.events).toEqual(complete)
+      expect([suspended.reduction, isPagedEvents(suspended.events)]).toEqual([undefined, isPaged])
+      expect(await revision()).not.toBe(reducedRevision)
+      await registration.prune([])
+      expect(await readdir(copies())).toEqual([])
+      await registration.dispose()
+      const released = await read(ctx)
+      expect([released.events.length, released.reduction, isPagedEvents(released.events)]).toEqual([complete.length, undefined, false])
+      // Pages that a reader still holds outlive their file.
+      expect(suspended.events[1]?.data).toEqual(complete[1]?.data)
+    })
   })
 
-  it('decodes only the rows after a saved copy, for readers and writers, and appends after them', async () => {
+  it('of a fork is checked like a complete read does, also when its parent was compacting at the cut', async () => {
     const ctx = await backend(compression)
-    await store(ctx)
-    const plugin = reducer()
-    plugin.load.mockResolvedValue(await savedCopy(register(ctx, plugin)))
+    const compacting = { type: 'compaction/start', seq: SessionSeq(9), time: 4, data: { compactionId: 'c', turn: null } } as SessionEvent
+    const inherited: SessionEvent[] = [...turns(0, 3), compacting]
+    const own: SessionEvent[] = [
+      { type: 'session/end-seed', seq: SessionSeq(10), time: 5, data: { inherited: true } },
+      { type: 'turn/start', seq: SessionSeq(11), time: 6, data: { turn: 4 } },
+      { type: 'turn/end', seq: SessionSeq(12), time: 7, data: { turn: 4, reason: { kind: 'completed' } } },
+    ]
+    const id = SessionId('fork')
+    const seeded = { ...meta('fork', '/work'), isSeeded: true, parentSession: header.id }
     {
-      await using writer = await ctx.sessionPersistence.open(header.id, 'write')
-      expect(times((await writer.read()).events)).toEqual([1000, 1001, 3, 4, 5, 6])
-      await writer.append(secondTurn)
+      await using handle = await ctx.sessionPersistence.create(seeded, { inheritedEventCount: SessionLogOffset(10) })
+      await handle.append([...inherited, ...own])
     }
-    expect(await readTimes(ctx)).toEqual([1000, 1001, 3, 4, 5, 6, 7, 8])
-    expect(plugin.reduce).not.toHaveBeenCalled()
-    expect(await readTimes(await backend(compression))).toEqual([...times(complete), 7, 8])
-  })
-
-  it('recovers a torn tail after a saved copy like a complete read does', async () => {
-    const ctx = await backend(compression)
-    await store(ctx)
-    const plugin = reducer()
-    plugin.load.mockResolvedValue(await savedCopy(register(ctx, plugin)))
-    await appendFile(path(), (await readFile(path())).subarray(0, 25))
+    const registration = register(ctx, reducer(PAGED, 0))
+    for (const _round of ['made on the way', 'present']) {
+      await using handle = await ctx.sessionPersistence.open(id, 'read')
+      expect(handle.inheritedEventCount).toBe(10)
+      const { events } = await handle.read()
+      expect(isPagedEvents(events)).toBe(true)
+      expect(events).toEqual([...inherited, ...own])
+    }
     {
-      await using writer = await ctx.sessionPersistence.open(header.id, 'write')
-      expect((await writer.read()).events).toHaveLength(6)
-      await writer.append(secondTurn)
+      await using writer = await ctx.sessionPersistence.open(id, 'write')
+      await writer.append([{ type: 'turn/start', seq: SessionSeq(13), time: 8, data: { turn: 5 } }])
     }
-    expect(plugin.reduce).not.toHaveBeenCalled()
-    expect(await readTimes(await backend(compression))).toEqual([...times(complete), 7, 8])
+    expect((await registration.prepare(id, { renew: true }))?.events).toHaveLength(14)
   })
 
-  it.each([
-    ['its checksum names other bytes', (copy: SavedReducedLog) => ({ ...copy, position: { ...copy.position, checksum: 1 } })],
-    ['it is longer than the file', (copy: SavedReducedLog) => ({ ...copy, position: { ...copy.position, byteLength: 1e6 } })],
-    ['its rows are incomplete', (copy: SavedReducedLog) => ({ ...copy, rows: copy.rows.subarray(0, copy.rows.indexOf(0x0A) + 1) })],
-    ['its rows are not a valid log', (copy: SavedReducedLog) => ({ ...copy, rows: Buffer.from('{"type":"turn/end"}\n') })],
-  ])('decodes the complete log and discards the copy when %s', async (_case, damage) => {
+  it('with rows that break its order at the end opens without them, and is refused when a Turn ends after them', async () => {
     const ctx = await backend(compression)
-    await store(ctx)
-    const plugin = reducer()
-    plugin.load.mockResolvedValue(damage(await savedCopy(register(ctx, plugin))))
-    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    expect(await readTimes(ctx)).toEqual([1000, 1001, 3, 4, 5, 6])
-    expect(plugin.reduce).toHaveBeenCalledOnce()
-    expect(plugin.discard).toHaveBeenCalledExactlyOnceWith(header.id, 'unusable')
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('the saved reduced log is not used'))
-    // The complete stored log is what a writer gets, too.
-    await using writer = await ctx.sessionPersistence.open(header.id, 'write')
-    expect(times((await writer.read()).events)).toEqual(times(complete))
+    await store(ctx, complete.slice(0, 900))
+    const row = (event: object): string => `${JSON.stringify(event)}\n`
+    const append = async (text: string): Promise<void> => {
+      await appendFile(path(), compression === 'none' ? text : await compressZstdFrame(text))
+    }
+    const registration = register(ctx, reducer(PAGED))
+    await append(row({ type: 'turn/start', seq: 950, time: 9, data: { turn: 301 } }))
+    if (compression === 'none') {
+      const expected = (await read(await backend(compression))).events
+      expect(expected).toHaveLength(900)
+      for (const _round of ['without a copy', 'with a copy']) {
+        expect((await read(ctx)).events).toEqual(expected.map(withoutText))
+        ctx.sessionPersistence.releaseDecodedLog(header.id)
+      }
+      await registration.dispose()
+      register(ctx, reducer(PAGED))
+    }
+    await append(row({ type: 'turn/end', seq: 951, time: 9, data: { turn: 301, reason: { kind: 'completed' } } }))
+    const damaged = { name: 'SessionPersistenceCorruptionError' }
+    await expect(read(await backend(compression))).rejects.toMatchObject(damaged)
+    await expect(read(ctx)).rejects.toMatchObject(damaged)
   })
 
-  it('names the stored position of an open writer, and none without one', async () => {
+  it('of an older format is migrated in pages to what a complete migration returns, or refused for the same reason', async () => {
     const ctx = await backend(compression)
-    const registration = register(ctx, reducer())
-    expect(await registration.position(header.id)).toBeUndefined()
-    await using writer = await ctx.sessionPersistence.create(header)
-    expect(await registration.position(header.id)).toBeUndefined()
-    await writer.append(complete)
-    const bytes = await readFile(path())
-    expect(await registration.position(header.id)).toEqual({ eventCount: 6, byteLength: bytes.length, checksum: crc32(bytes) })
-  })
+    const encode = async (events: readonly SessionEvent[]): Promise<Buffer> => {
+      const parts = [{ type: 'session', ...header, version: 3, delegationDepth: 0 }, ...events].map(value => `${JSON.stringify(value)}\n`)
+      const texts = [parts[0] ?? '', parts.slice(1, 500).join(''), parts.slice(500).join('')]
+      return compression === 'none' ? Buffer.from(parts.join('')) : Buffer.concat(await Promise.all(texts.map(text => compressZstdFrame(text))))
+    }
+    const old = generationLogPath(join(root, 'sessions'), '/work', header.id, 3, compression)
+    await mkdir(dirname(old), { recursive: true })
+    const source = await encode(complete)
+    // The last frame, or row, was not written completely.
+    await writeFile(old, source.subarray(0, source.length - 60))
+    const expected = [...(await read(await backend(compression))).events]
+    expect(expected.length).toBeGreaterThan(1000)
+    const registration = register(ctx, reducer(PAGED, 0))
+    const paged = (await read(ctx)).events
+    expect(isPagedEvents(paged)).toBe(true)
+    expect(paged).toEqual(expected)
+    // A converted log is complete; only the next copy removes history.
+    expect((await registration.prepare(header.id))?.isRenewed).toBe(false)
+    expect((await read(ctx, { access: 'write' })).events).toEqual(expected)
+    expect((await read(await backend(compression))).events).toEqual(expected)
+    await registration.dispose()
 
-  it('reports that complete history cannot be read once the file is gone or shorter', async () => {
-    const ctx = await backend(compression)
-    await store(ctx)
-    const registration = register(ctx, reducer())
-    const readable = registration.readable(header, { ...reduction, historyStart: SessionLogOffset(9) })
-    expect(() => completeHistory(readable)).toThrow('stores 6 events, fewer than the 9 to read')
     await rm(path())
-    expect(() => completeHistory(readable)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+    const [first] = complete
+    await writeFile(old, await encode([...complete, { ...first, seq: SessionSeq(complete.length), data: { turn: 9 } } as SessionEvent]))
+    const reason = async (reading: Promise<unknown>): Promise<string> => reading.then(() => 'opened', (error: unknown) => String(error))
+    const refused = await reason(read(await backend(compression)))
+    expect(refused).toContain('expected turn')
+    register(ctx, reducer(PAGED, 0))
+    expect(await reason(read(ctx))).toBe(refused)
+  })
+
+  it('continues its copy with the events stored since, without reading the others', async () => {
+    const ctx = await backend(compression)
+    await store(ctx)
+    const plugin = reducer(PAGED)
+    const registration = register(ctx, plugin)
+    await registration.prepare(header.id)
+    const more = turns(400, 200)
+    {
+      await using writer = await ctx.sessionPersistence.open(header.id, 'write')
+      for (let start = 0; start < more.length; start += 100) await writer.append(more.slice(start, start + 100))
+    }
+    plugin.added.mockClear()
+    const prepared = await registration.prepare(header.id)
+    expect(prepared?.isRenewed).toBe(true)
+    expect(plugin.added.mock.calls.map(([event]) => event.seq)).toEqual(more.map(event => event.seq))
+    expect(prepared?.events).toEqual([...complete, ...more].map(withoutText))
+    expect(storedSurface(prepared?.events ?? [])?.surface.nodes).toEqual(foldSurface([...complete, ...more]).nodes)
+    expect(await readdir(copies())).toHaveLength(1)
+  })
+
+  it('forks into a child that stores the same events', async () => {
+    const ctx = await backend(compression)
+    await ctx.plugin(PersistedSessionDataService)
+    await store(ctx)
+    register(ctx, reducer(PAGED))
+    const source = await ctx.sessionData.open(header.id, { mode: 'read' })
+    const child = await source.fork(SessionId('child'), { at: SessionSeq(complete.length - 1), meta: { cwd: '/work' } })
+    expect(isPagedEvents(await child.readEvents())).toBe(true)
+    await child.close()
+    await using handle = await (await backend(compression)).sessionPersistence.open(SessionId('child'), 'read')
+    const { events } = await handle.read()
+    expect(events.slice(0, complete.length)).toEqual(complete)
+    expect(events[complete.length]?.type).toBe('session/end-seed')
+  })
+
+  it('makes one copy for everyone who needs it, also after a caller gave up', async () => {
+    const ctx = await backend(compression)
+    await store(ctx)
+    const plugin = reducer(PAGED)
+    const registration = register(ctx, plugin)
+    const abort = new AbortController()
+    const abandoned = ctx.sessionPersistence.open(header.id, 'read', { signal: abort.signal })
+    const waiting = [registration.prepare(header.id, { isBackground: true }), read(ctx), read(ctx)] as const
+    setTimeout(() => { abort.abort(new Error('closed the tab')) }, 5)
+    await abandoned.then(handle => handle.close(), (error: unknown) => { expect(String(error)).toContain('closed the tab') })
+    const [prepared, ...reads] = await Promise.all(waiting)
+    expect(prepared?.events).toEqual(reads[0]?.events)
+    expect(reads[1]?.events).toEqual(complete.map(withoutText))
+    expect(plugin.analyze.mock.calls.filter(([, , base]) => base === undefined)).toHaveLength(1)
+  })
+
+  it('opens as without a reducer when the reducer goes away meanwhile', async () => {
+    const ctx = await backend(compression)
+    await store(ctx)
+    const registration = register(ctx, reducer(PAGED))
+    const opening = read(ctx)
+    setImmediate(() => { void registration.dispose() })
+    expect((await opening).events.length).toBe(complete.length)
+    expect((await read(ctx)).events).toEqual(complete)
   })
 })
 
-describe.each(['none', 'zstd'] as const)('a %s log above the limit', (compression) => {
-  const TURNS = 400
-  /** More text than one slice of the file, so that rows and frames cross slice boundaries. */
-  const long: SessionEvent[] = Array.from({ length: TURNS }, (_, turn): SessionEvent[] => [
-    { type: 'turn/start', seq: SessionSeq(turn * 3), time: 1, data: { turn: turn + 1 } },
-    {
-      type: 'user/message', seq: SessionSeq(turn * 3 + 1), time: 2, surfaceOp: 'append',
-      data: {
-        role: 'user', id: brandString<MessageId>(`m${String(turn)}`), source: { kind: 'user' },
-        content: [{ type: 'text', text: `${String(turn)} ${randomBytes(3000).toString('base64')}` }],
-      },
-    },
-    { type: 'turn/end', seq: SessionSeq(turn * 3 + 2), time: 3, data: { turn: turn + 1, reason: { kind: 'completed' } } },
-  ]).flat()
-  const path = (): string => logPath(root, '/work', header.id, compression)
-  const withoutText = (event: SessionEvent): SessionEvent => event.type === 'user/message' && event.seq < 1000
-    ? { ...event, data: { ...event.data, content: [] } } : event
-  const longReduction = { historyStart: SessionLogOffset(1000), states: {}, foldableStates: [] }
-
-  async function storeLong(ctx: Context): Promise<void> {
-    await using handle = await ctx.sessionPersistence.create(header)
-    for (let start = 0; start < long.length; start += 100) await handle.append(long.slice(start, start + 100))
-  }
-
-  /** A reducer whose limit is below the stored log but above its reduced rows. */
-  function streaming(registered: { current?: SessionLogReducerRegistration }, bytes = 900_000) {
-    const plugin = { ...reducer(), limit: { bytes, advice: 'raise the limit' } }
-    plugin.reduceStreamed.mockImplementation(async (log) => {
-      const events: SessionEvent[] = []
-      await log.read((event) => {
-        expect(Object.isFrozen(event)).toBe(true)
-        events.push(withoutText(event))
-        return true
-      })
-      const rows = registered.current?.encodeRows(events) ?? Buffer.alloc(0)
-      return rows.length > bytes ? undefined : { rows, reduction: longReduction }
-    })
-    return plugin
-  }
-
-  it('is reduced row by row, stored as a copy, and opened through it without decoding it at once', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    const plugin = streaming(registered)
-    registered.current = register(ctx, plugin)
-    await using handle = await ctx.sessionPersistence.open(header.id, 'read')
-    const read = await handle.read()
-    expect(read.events).toEqual(long.map(withoutText))
-    expect(read.reduction?.historyStart).toBe(1000)
-    expect(completeHistory(read.reduction)).toEqual(long.slice(0, 1000))
-    expect(plugin.reduce).not.toHaveBeenCalled()
-    const bytes = await readFile(path())
-    expect(plugin.store).toHaveBeenCalledExactlyOnceWith(header.id, expect.objectContaining({
-      position: { eventCount: long.length, byteLength: bytes.length, checksum: crc32(bytes) },
-    }))
-    // The next reader reuses the result.
-    await using again = await ctx.sessionPersistence.open(header.id, 'read')
-    expect((await again.read()).events).toHaveLength(long.length)
-    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
+describe('copies', () => {
+  it('go to the temporary directory while theirs cannot be used, so that a large log still opens', async () => {
+    const ctx = await backend('zstd')
+    await store(ctx)
+    await writeFile(copies(), 'a file where the directory belongs')
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    register(ctx, reducer(PAGED))
+    expect((await read(ctx)).events).toEqual(complete.map(withoutText))
+    const warnings = warn.mock.calls.map(([message]) => String(message))
+    expect(warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('pages go to the temporary directory'), expect.stringContaining('was saved, so it opens slower'),
+    ]))
   })
 
-  it('serves a writer the reduced log and repairs a torn tail before it appends', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    await appendFile(path(), (await readFile(path())).subarray(0, 25))
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    registered.current = register(ctx, streaming(registered))
-    const next: SessionEvent = { type: 'turn/start', seq: SessionSeq(long.length), time: 4, data: { turn: TURNS + 1 } }
-    {
-      await using writer = await ctx.sessionPersistence.open(header.id, 'write')
-      expect((await writer.read()).reduction?.historyStart).toBe(1000)
-      await writer.append([next])
-    }
-    await using plain = await (await backend(compression)).sessionPersistence.open(header.id, 'read')
-    expect((await plain.read()).events).toEqual([...long, next])
+  it('of deleted and unknown Sessions are removed, unlike files that a process is writing', async () => {
+    const ctx = await backend('zstd')
+    await store(ctx)
+    const registration = register(ctx, reducer(PAGED))
+    await registration.prepare(header.id)
+    const [kept] = await copyNames()
+    await writeFile(join(copies(), `tmp-${String(process.pid)}-1`), '')
+    await writeFile(join(copies(), 'tmp-4194305-1'), '')
+    await writeFile(join(copies(), 'unknown.pages'), '')
+    await registration.prune([header.id])
+    expect((await readdir(copies())).sort()).toEqual([kept, `tmp-${String(process.pid)}-1`].sort())
+    await using reservation = await ctx.sessionPersistence.reserveDeletion(header.id)
+    await reservation.delete()
+    await vi.waitFor(async () => { expect(await copyNames()).toEqual([]) })
+    expect(await registration.prepare(header.id)).toBeUndefined()
   })
 
-  it('is refused when its reduced form exceeds the limit too, without a trace, and opens after the limit is gone', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    const before = await readFile(path())
-    const plugin = { ...reducer(), limit: { bytes: 10_000, advice: 'raise the limit' } }
-    const registration = register(ctx, plugin)
-    for (const access of ['read', 'write'] as const) {
-      await expect(ctx.sessionPersistence.open(header.id, access)).rejects.toMatchObject({
-        name: 'SessionLogTooLargeError', code: 'SESSION_LOG_TOO_LARGE', sessionId: header.id,
-        message: expect.stringMatching(/exceeds the memory limit .*; raise the limit$/u) as string,
-      })
-    }
-    expect(plugin.store).not.toHaveBeenCalled()
-    // The second open remembers the first; a changed file is read again.
-    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
-    const later = new Date(Date.now() + 5000)
-    await utimes(path(), later, later)
-    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
-    expect(plugin.reduceStreamed).toHaveBeenCalledTimes(2)
-    expect((await readFile(path())).equals(before)).toBe(true)
-    // An operation that needs the stored history itself is not limited.
-    await using full = await ctx.sessionPersistence.open(header.id, 'read', { complete: true })
-    expect((await full.read()).events).toHaveLength(long.length)
-    await registration.dispose()
-    await using writer = await ctx.sessionPersistence.open(header.id, 'write')
-    expect((await writer.read()).events).toEqual(long)
-  })
-
-  it('is refused when one row alone exceeds the limit', async () => {
-    const ctx = await backend(compression)
-    const [start, message, end] = long
-    if (start === undefined || message?.type !== 'user/message' || end === undefined) throw new Error('the log starts with a turn')
-    await store(ctx, [start, { ...message, data: { ...message.data, content: [{ type: 'text', text: 'x'.repeat(2_500_000) }] } }, end])
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    registered.current = register(ctx, streaming(registered, 1_000_000))
-    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
-  })
-
-  it('is reduced again when more than the limit was appended after its copy', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    const plugin = streaming(registered)
-    registered.current = register(ctx, plugin)
-    await using handle = await ctx.sessionPersistence.create(meta('unrelated', '/work'))
-    expect(handle.access).toBe('write')
-    // The copy stands for the header alone.
-    const whole = await readFile(path())
-    const headerBytes = compression === 'none' ? whole.indexOf(0x0A) + 1 : scanZstdFrames(whole, 1).frames[0]?.end ?? 0
-    plugin.load.mockResolvedValue({
-      position: { eventCount: 0, byteLength: headerBytes, checksum: crc32(whole.subarray(0, headerBytes)) },
-      rows: Buffer.alloc(0), reduction: longReduction,
-    })
-    await using reader = await ctx.sessionPersistence.open(header.id, 'read')
-    expect((await reader.read()).events).toEqual(long.map(withoutText))
-    expect(plugin.reduceStreamed).toHaveBeenCalledOnce()
-    expect(plugin.discard).not.toHaveBeenCalled()
-  })
-
-  it('reports damage instead of a limit, and stops when the open is cancelled', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    registered.current = register(ctx, streaming(registered))
-    const abort = new AbortController()
-    const opening = ctx.sessionPersistence.open(header.id, 'read', { signal: abort.signal })
-    abort.abort(new Error('closed the tab'))
-    await expect(opening).rejects.toThrow('closed the tab')
-    const bytes = await readFile(path())
-    // Newlines inside a row leave rows that do not parse; inside a frame they break its checksum.
-    bytes.fill(0x0A, 500_000, 500_040)
-    await writeFile(path(), bytes)
-    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({
-      name: 'SessionPersistenceCorruptionError', message: expect.stringContaining(`raw log: ${path()}`) as string,
-    })
-  })
-
-  it('shares one decode at a time among Sessions opened together', async () => {
-    const ctx = await backend(compression)
-    await storeLong(ctx)
-    const other = meta('second', '/work')
-    await using handle = await ctx.sessionPersistence.create(other)
-    await handle.append(long)
-    const registered: { current?: SessionLogReducerRegistration } = {}
-    const plugin = streaming(registered)
-    let running = 0
-    const stream = plugin.reduceStreamed.getMockImplementation()
-    plugin.reduceStreamed.mockImplementation(async (log) => {
-      expect(++running).toBe(1)
-      try { return await stream?.(log) } finally { running -= 1 }
-    })
-    registered.current = register(ctx, plugin)
-    const opened = await Promise.all([header.id, other.id].map(id => ctx.sessionPersistence.open(id, 'read')))
-    for (const reader of opened) await reader.close()
-    expect(plugin.reduceStreamed).toHaveBeenCalledTimes(2)
+  it('of another producer are replaced', async () => {
+    const ctx = await backend('zstd')
+    await store(ctx)
+    const first = register(ctx, reducer(PAGED))
+    await first.prepare(header.id)
+    await first.dispose()
+    const second = register(ctx, { ...reducer(PAGED, 0), producer: 'newer' })
+    expect((await second.prepare(header.id))?.isRenewed).toBe(true)
+    expect((await read(ctx)).events).toEqual(complete)
   })
 })
 
 describe('a reducer registration', () => {
-  it('changes revisions while it lasts, so caches of complete logs reload', async () => {
-    const ctx = await backend('zstd')
-    await store(ctx)
-    const revision = async (): Promise<unknown[]> => [
-      (await ctx.sessionPersistence.stat(header.id))?.revision, (await ctx.sessionPersistence.list())[0]?.revision,
-    ]
-    const before = await revision()
-    const registration = register(ctx, reducer())
-    const during = await revision()
-    expect(during[0]).toBe(during[1])
-    expect(during[0]).not.toBe(before[0])
-    await registration.dispose()
-    expect(await revision()).toEqual(before)
-    expect(await readTimes(ctx)).toEqual(times(complete))
-  })
-
   it('ends with the plugin that made it, and admits only one at a time', async () => {
     const ctx = await backend('zstd')
     await store(ctx)
-    const fiber = await ctx.plugin({ name: 'reducing', inject: ['sessionPersistence'], apply: (inner: Context) => { register(inner, reducer()) } })
-    expect(() => register(ctx, reducer())).toThrow('already has a log reducer')
-    expect(await readTimes(ctx)).toEqual([1000, 1001, 3, 4, 5, 6])
+    const fiber = await ctx.plugin({ name: 'reducer', inject: ['sessionPersistence'], apply: (inner: Context) => { register(inner, reducer(HELD)) } })
+    expect(() => register(ctx, reducer(HELD))).toThrow('already has a log reducer')
+    expect((await read(ctx)).reduction?.historyStart).toBe(START)
     await fiber.dispose()
-    expect(await readTimes(ctx)).toEqual(times(complete))
-    register(ctx, reducer())
+    expect((await read(ctx)).events).toEqual(complete)
   })
 
-  it('leaves a log complete when its reducer removes nothing', async () => {
-    const ctx = await backend('zstd')
+  it('reports that complete history cannot be read once the file is gone or shorter', async () => {
+    const ctx = await backend('none')
     await store(ctx)
-    const plugin = reducer()
-    plugin.reduce.mockResolvedValue(undefined)
-    register(ctx, plugin)
-    await using handle = await ctx.sessionPersistence.open(header.id, 'read')
-    expect((await handle.read()).reduction).toBeUndefined()
-  })
-
-  it('makes the limit part of the revision, so that a Session refused before is read again', async () => {
-    const ctx = await backend('zstd')
-    await store(ctx)
-    const first = register(ctx, reducer())
-    const revision = async (): Promise<unknown> => (await ctx.sessionPersistence.stat(header.id))?.revision
-    const before = await revision()
-    await first.dispose()
-    register(ctx, { ...reducer(), limit: { bytes: 5, advice: '' } })
-    expect(await revision()).not.toBe(before)
-  })
-
-  it('hears of deleted logs', async () => {
-    const ctx = await backend('zstd')
-    await store(ctx)
-    const plugin = reducer()
-    register(ctx, plugin)
-    await using reservation = await ctx.sessionPersistence.reserveDeletion(header.id)
-    await reservation.delete()
-    expect(plugin.discard).toHaveBeenCalledExactlyOnceWith(header.id, 'deleted')
+    register(ctx, reducer(HELD))
+    const { reduction } = await read(ctx)
+    const path = logPath(join(root, 'sessions'), '/work', header.id, 'none')
+    const text = await readFile(path, 'utf8')
+    await writeFile(path, text.split('\n').slice(0, 7).join('\n') + '\n')
+    expect(() => completeHistory(reduction)).toThrow(`stores 6 events, fewer than the ${String(START)} to read`)
+    await rm(path)
+    expect(() => completeHistory(reduction)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
   })
 })

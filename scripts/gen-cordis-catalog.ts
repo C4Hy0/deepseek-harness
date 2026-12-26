@@ -1387,6 +1387,7 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   SidechatForkRequest: 'side conversation fork request is owned by packages/experimental/client-ui-sidechat/README.md and src/types.ts',
   SessionAutoResumeView: 'recovery card frames are owned by packages/experimental/session-auto-resume/src/types.ts',
   SessionAutoResumeDecision: 'recovery card decisions are owned by packages/experimental/session-auto-resume/src/types.ts',
+  SessionStoredStateRows: 'stored state rows are owned by packages/core/session-data/README.md and src/data.ts',
   SessionStateFold: 'folds over streamed events are owned by packages/core/session-data/README.md and src/data.ts',
   SessionLogReducer: 'the optional log reduction is owned by packages/session/session-persistence/README.md and src/reducer.ts',
   SessionLogReducerRegistration: 'the optional log reduction is owned by packages/session/session-persistence/README.md and src/reducer.ts',

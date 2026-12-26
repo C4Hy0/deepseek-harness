@@ -32,6 +32,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { AUTO_PRESET } from '@deepseek-ai/dsh-permission-presets'
+import { eventsOfTypes } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -243,7 +244,7 @@ function creationPrompts(
   const { session } = agent
   const all = new Set<SessionEvent['seq']>()
   let passedCreationBoundary = false
-  for (const event of events) {
+  for (const event of eventsOfTypes(events, new Set(['subagent/descriptor', 'user/message']))) {
     if (event.type === 'subagent/descriptor') {
       passedCreationBoundary = true
       continue
@@ -317,6 +318,9 @@ function scopedCallKey(step: StepIdentity, callId: ToolCallId): string {
   return `${step.turn}\0${step.step}\0${callId}`
 }
 
+/** Types of the events that open or close a step, or run in one through a program. */
+const STEP_EVENT_TYPES = new Set(['turn/start', 'turn/end', 'step/start', 'step/end', 'tool/ptc-dispatch-start'])
+
 /** Assign each PTC start to the step open when it was logged. */
 function scopePtcStarts(events: readonly SessionEvent[]): {
   readonly starts: readonly ScopedPtcStart[]
@@ -324,7 +328,7 @@ function scopePtcStarts(events: readonly SessionEvent[]): {
 } {
   const starts: ScopedPtcStart[] = []
   let openStep: StepIdentity | undefined
-  for (const event of events) {
+  for (const event of eventsOfTypes(events, STEP_EVENT_TYPES)) {
     if (event.type === 'turn/start' || event.type === 'turn/end') {
       openStep = undefined
       continue
@@ -422,7 +426,7 @@ function snapshotAutoReview(
     throw new Error('auto-review: no complete request-header route is available')
   }
 
-  const nativeCalls = events.filter((event): event is NativeCallEvent => event.type === 'tool/call')
+  const nativeCalls = [...eventsOfTypes(events, new Set(['tool/call']))] as NativeCallEvent[]
   const { starts, openStep: currentStep } = scopePtcStarts(events)
   const prompts = creationPrompts(agent, events)
   const nativeByScopedId = new Map<string, NativeCallEvent[]>()

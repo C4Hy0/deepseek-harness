@@ -49,9 +49,9 @@ import type { ReadonlySessionData, SessionData, SessionStateDefinition } from '@
 
 ### 替换持有的事件
 
-`ReadonlySessionData.substituteEvents?(events, reduction)` 替换数据在给定 seq 处持有的事件对象，使插件能够移除没有 Agent 上下文使用的内容；[`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 对被压缩取代的历史这样做。每个替换事件都已深度冻结，保留 seq、类型、时间、标识符、surface 元数据和引用，但可以缺少内容。`reduction` 说明完整事件从哪里开始（`historyStart`），携带完整日志的已注册状态，并可逐个访问完整的已存储事件（`visitCompleteHistory`）；`undefined` 表示每个事件都是完整的。数据只检查类型和时间；只要有一个不同，或该 seq 处没有持有事件，就会在替换任何事件之前以 `SESSION_EVENT_MISMATCH` 拒绝整个调用。之后的读取返回替换事件，先前返回的数组保留原事件，并且不写入存储。`Session` 在构造期间把自己的已接受事件数组传给 `SessionData.shareLog?(log)`，因此替换也会作用于其 surface 读取的日志。
+`ReadonlySessionData.replaceHistory?(events, reduction)` 用等同的事件替换数据的前若干个事件，使插件能够移除没有 Agent 上下文使用的内容，或让事件在被使用时才从存储读取；[`dsh-sparse-session`](../../experimental/sparse-session/README.zh.md) 两者都做。每个替换事件都已深度冻结，保留 seq、类型、时间、标识符、surface 元数据和引用，但可以缺少内容。`reduction` 说明完整事件从哪里开始（`historyStart`，全部完整时为 0），携带完整日志的已注册状态，并可逐个访问完整的已存储事件（`visitCompleteHistory`）；`undefined` 表示每个事件都是完整的。数据只比较类型；只要有一个不同，或该 seq 处没有持有事件，就会在替换任何事件之前以 `SESSION_EVENT_MISMATCH` 拒绝整个调用。之后的读取返回替换事件，先前返回的数组保留其创建时的事件，并且不写入存储。`Session` 在构造期间通过 `SessionData.shareLog?(replace)` 告知如何替换它自己的事件，因此替换也会作用于其 surface 读取的日志。
 
-`data.reduction` 有定义期间，展示或导出历史的读取方不提供 `historyStart` 之前的事件。状态保持正确：cell 从精简所携带的值继续，没有可用值的状态会折叠完整的已存储事件。`restoreHistory?()` 读回完整事件。`ctx.sessionData.createStateFold(header, inheritedEventCount, keys?)` 在调用方逐个读取且不保留的事件上折叠已注册状态。这些成员都是可选的：不以对象形式持有事件的数据会省略它们。
+`data.reduction` 有定义期间，展示或导出历史的读取方不提供 `historyStart` 之前的事件。状态保持正确：cell 从精简所携带的值继续，没有可用值的状态会折叠完整的已存储事件。定义可以用 `eventTypes` 列出能改变其状态的事件类型，使较长的折叠跳过其他事件而不读取它们。`restoreHistory?()` 读回完整事件。`ctx.sessionData.createStateFold(header, inheritedEventCount, keys?, rows?)` 在调用方逐个读取且不保留的事件上折叠已注册状态，并可从已存储的值继续。这些成员都是可选的：不以数组形式持有事件的数据会省略它们。
 
 `session-data/history-changed` 告诉消费方某个 Session 的可用历史已改变、需要重新读取；id 为 undefined 时指所有 Session。
 
@@ -92,7 +92,7 @@ const entry = session.readonlyView().getState('turnCount')
 |---|---|
 | `SESSION_DATA_CORRUPT` | 读取打开时发现已存储日志未通过 Session 校验；`cause` 携带校验错误 |
 | `SESSION_DATA_READONLY` | 对只读数据调用 `append` |
-| `SESSION_EVENT_MISMATCH` | `substituteEvents` 收到的事件与其 seq 处所持事件的类型或时间不同，或数据在该 seq 处没有事件 |
+| `SESSION_EVENT_MISMATCH` | `replaceHistory` 收到的事件与其 seq 处所持事件的类型不同，或多于数据持有的事件 |
 | `SESSION_DATA_SERVICE_UNAVAILABLE` | 在已随插件过期的 `sessionData` 服务实例上调用 `create` 或 `open`，或核心数组数据拒绝它未实现的 `fork` |
 
 已存储 Session 不存在或没有挂载持久化后端时，provider 原样传出 `dsh-session-persistence` 的 `SessionPersistenceNotFoundError`。在数据中不存在的事件处 fork 会从 `dsh-session` 抛出错误码为 `INVALID_BOUNDARY` 的 `SessionForkError`。

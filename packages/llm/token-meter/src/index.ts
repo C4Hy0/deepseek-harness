@@ -13,6 +13,7 @@ import type {
   EpochHeader,
   Session,
   SessionEvent,
+  SurfaceEvent,
   SessionSeq as SessionSeqType,
   SessionLogOffset as SessionLogOffsetType,
 } from '@deepseek-ai/dsh-session'
@@ -35,11 +36,16 @@ import type { ContextPressureState } from './usage-projection.ts'
 import { estimateMessage, estimateToolsTokens } from './estimate.ts'
 import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.ts'
 import type { MeasurementState } from './measurement-projection.ts'
-import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
+import { commitSurfaceTokens, planSurfaceTokens, priceSurfaceEvent } from './surface-fold.ts'
 import type { MeterSurfaceNode } from './surface-fold.ts'
 import { priceSurface } from './route-pricing.ts'
 
 export type * from './types.ts'
+
+/** Types of the events that {@link TokenMeter} prices or that change a price. */
+const PRICED_EVENT_TYPES = new Set([
+  'request/header', 'image/offload', 'system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result',
+])
 
 /** Rebuildable positional prices, excluded from projection checkpoints. */
 interface ReplayState {
@@ -50,6 +56,71 @@ interface ReplayState {
   anchorNodes: readonly MeterSurfaceNode[]
   /** Preserve synchronous construction-time reads before registration completes. */
   pendingMeasurement: MeasurementState
+}
+
+/** The log of a Session that does not hold its events in memory. */
+type StoredSessionEvents = NonNullable<ReturnType<Session['readonlyView']>['stored']>
+
+/** Mark the images that one event took out of the context. */
+function offloadImages(nodes: MeterSurfaceNode[], event: SessionEvent<'image/offload'>): MeterSurfaceNode[] {
+  const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]))
+  return nodes.map((node) => {
+    const indexes = offloaded.get(node.seq)
+    if (indexes === undefined) return node
+    return {
+      ...node,
+      images: node.images.map((image, index) => (indexes.has(index) ? { ...image, offloaded: true as const } : image)),
+    }
+  })
+}
+
+/**
+ * Compute what a fold over a stored log arrives at, reading only the messages in the current context and in the
+ * context of the latest answer.
+ * @param stored - complete log from seq 0.
+ * @returns the prices, or undefined when a replacement names messages that are not in context, which the fold reports.
+ */
+function priceStoredSurface(
+  stored: StoredSessionEvents,
+): Pick<ReplayState, 'surface' | 'header' | 'anchorHeader' | 'anchorNodes'> | undefined {
+  const { events } = stored
+  const [latest] = stored.ofTypes(new Set(['assistant/message']), 'newest-first')
+  const answer = latest?.seq ?? -1
+  const surface: SessionSeqType[] = []
+  const offloads: SessionEvent<'image/offload'>[] = []
+  let header: SessionEvent<'request/header'> | undefined
+  let anchor: { readonly seqs: readonly SessionSeqType[]; readonly header: typeof header } | undefined
+  for (const event of stored.ofTypes(PRICED_EVENT_TYPES)) {
+    if (event.seq === answer) anchor = { seqs: [...surface], header }
+    if (event.type === 'request/header') header = event
+    else if (event.type === 'image/offload') offloads.push(event)
+    if (!isSurfaceEvent(event)) continue
+    const { surfaceOp } = event
+    if (surfaceOp === 'append') {
+      surface.push(event.seq)
+      continue
+    }
+    const [start, end] = [surface.indexOf(surfaceOp.startSeq), surface.indexOf(surfaceOp.endSeq)]
+    if (start === -1 || end < start) return undefined
+    surface.splice(start, end - start + 1, event.seq)
+  }
+  const nodes = new Map<SessionSeqType, MeterSurfaceNode>()
+  const priced = (seqs: readonly SessionSeqType[], end: number): MeterSurfaceNode[] => {
+    const list = seqs.map((seq) => {
+      const node = nodes.get(seq) ?? priceSurfaceEvent(events[seq] as SurfaceEvent)
+      nodes.set(seq, node)
+      return node
+    })
+    return offloads.filter(event => event.seq < end).reduce(offloadImages, list)
+  }
+  const headerOf = (event: typeof header): ReplayState['header'] =>
+    event === undefined ? undefined : { seq: event.seq, value: canonicalHeader(event.data.header) }
+  return {
+    surface: priced(surface, events.length),
+    header: headerOf(header),
+    anchorNodes: priced(anchor?.seqs ?? [], answer),
+    anchorHeader: headerOf(anchor?.header),
+  }
 }
 
 /** Sum disjoint provider usage buckets without double-counting reasoning output. */
@@ -241,6 +312,12 @@ export class TokenMeter extends Service {
       this.states.set(session, state)
     }
     const projected = useProjection ? this.measurementProjectionHandle?.stateOf(session) : undefined
+    if (state.consumedEvents === 0 && projected !== undefined && projected.invalidSeq === null) {
+      // The projection covers everything but prices, so stored events that carry none need not be read.
+      const { stored } = session.readonlyView()
+      const start = stored === undefined ? undefined : priceStoredSurface(stored)
+      if (start !== undefined) Object.assign(state, start, { consumedEvents: session.seq })
+    }
     while (state.consumedEvents < session.seq) {
       // Cold price caches may replay resident history.
       // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
@@ -272,17 +349,7 @@ export class TokenMeter extends Service {
   /** Update only discardable positional prices and the pre-assistant view. */
   private _foldEvent(state: ReplayState, event: SessionEvent): void {
     if (event.type === 'request/header') state.header = { seq: event.seq, value: canonicalHeader(event.data.header) }
-    if (event.type === 'image/offload') {
-      const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]))
-      state.surface = state.surface.map((node) => {
-        const indexes = offloaded.get(node.seq)
-        if (indexes === undefined) return node
-        return {
-          ...node,
-          images: node.images.map((image, index) => (indexes.has(index) ? { ...image, offloaded: true as const } : image)),
-        }
-      })
-    }
+    if (event.type === 'image/offload') state.surface = offloadImages(state.surface, event)
     const plan = isSurfaceEvent(event) ? planSurfaceTokens(state.surface, event) : undefined
     if (event.type === 'assistant/message') {
       state.anchorNodes = [...state.surface]

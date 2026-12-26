@@ -87,6 +87,15 @@ function analyzeNode(seq: SessionSeq, message: Message | null): MeterSurfaceNode
 }
 
 /**
+ * Price one surface event by itself.
+ * @param event - the surface event.
+ * @returns its node, which does not depend on the surface around it.
+ */
+export function priceSurfaceEvent(event: SurfaceEvent): MeterSurfaceNode {
+  return analyzeNode(event.seq, deriveEventMessage(event))
+}
+
+/**
  * Validate and price one surface event without mutating the surface.
  * @param nodes - the priced surface preceding this event, in model-visible order.
  * @param event - the surface event to place.
@@ -99,7 +108,7 @@ export function planSurfaceTokens(
   nodes: readonly Pick<MeterSurfaceNode, 'seq' | 'heuristicTokens'>[],
   event: SurfaceEvent,
 ): SurfaceTokenPlan {
-  const node = analyzeNode(event.seq, deriveEventMessage(event))
+  const node = priceSurfaceEvent(event)
   const tokens = node.heuristicTokens
   const op = event.surfaceOp
   if (op === 'append') {

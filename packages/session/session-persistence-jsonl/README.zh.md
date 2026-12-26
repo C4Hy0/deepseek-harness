@@ -92,13 +92,21 @@ JSONL fork 创建先等待本进程中的父写者存储其已接受的事件（
 
 `open(id, 'read'|'write')` 选择最高规范 generation。当前格式输入走普通快速路径。对于历史输入，只读 open 会单遍解码并迁移源、校验当前逻辑结果，然后在不发布后继的情况下返回。写 open 会在可用时复用按 revision 为键的 preparation，否则执行同一套 preparation，再按有界分片编码同目录临时文件、在 Worker Thread 中校验、复查源修订，并在返回前以不覆盖方式发布当前后继。源保持逐字节不变。如果源在 preparation 后发生变化，该次写 open 会失败，已经返回给读方的逻辑历史不会被替换；后续写 open 会针对新的 revision 重新执行 preparation。后端在 memo 化前冻结已解码的 event graph，并在此时将其标记为 `shared-frozen`；每个嵌套对象和数组都会冻结，句柄读取和 slice 即使为空也保留该状态。只有尚未实体化的 pending 空日志报告 `detached`。`stat(id)` 与 `list()` 只选择并转换最高 generation 的 header，不读取事件行，也不启动迁移；快照携带所选文件的 `sizeBytes` 与尽力而为的修订号。当前格式修订号标识该文件；历史格式修订号还包含持久化根目录中所选文件的指纹，因此子日志变化会使缓存的逻辑事件失效。指纹只读取文件系统元数据；无关变化也会保守地使历史修订号失效。一次 `list()` 为其历史条目共用一个全库指纹，并基于同一批 stat 结果计算该指纹。后续 `list()` 在文件修订号未变时复用上一次完整列举的 header，因此只读取已变化日志的 header。选择 `compression: 'none'` 后，日志是外部读取方可直接消费的换行分隔文本；压缩默认值必须经后端读取。
 
-后端在内存中保留最近两份解码后的日志，因此查看 Session 后不久再打开它只需解码一次文件。对 Session 的本地写入或 `releaseDecodedLog(id)` 会丢弃其副本。注册了[日志精简器](../session-persistence/README.zh.md#reduce-logs)期间，如果打开时有已保存的精简副本，后端会读取已存储字节以验证其校验和，并且只解压和解析该副本所代表前缀之后的帧或行。
+后端在内存中保留最近两份解码后的日志，因此查看 Session 后不久再打开它只需解码一次文件。对 Session 的本地写入或 `releaseDecodedLog(id)` 会丢弃其副本。注册了[日志精简器](../session-persistence/README.zh.md#reduce-logs)期间，日志改为从[副本](#copies)打开。
 
 打包后的校验器向 Worker 传入绝对路径字符串，由单文件运行时通过内嵌文件系统解析。校验只有在 Worker 自然以退出码 0 结束后，才接受其成功响应。并发配额一直保留到该次退出；取消或 Worker 错误会先终止并等待 Worker 退出，再使校验失败。
 
 历史正文准备通过 [V3→V4](../session-format-v3-to-v4/README.zh.md) 补齐父目录：从 header 找到候选直属子 Session，通过历史编解码器逐个读取其自身 descriptor，保留紧凑证据与来源修订。此过程不准备子目录，也不发布子后继。不可读或不支持的 header（包括损坏的 Zstandard header 帧）不参与发现，也不出现在 `list()` 中。直接访问损坏的压缩 header 仍会失败；header 的 I/O 错误与取消错误继续传播。子日志解码或 descriptor 字段失败会产生带子路径的警告；父目录没有完整条目时，通过 `subagent/catalog` 保留 header 身份信息。健康子项和已有父目录项仍可使用。打开损坏子 Session 时仍报告该子会话的错误。缺失、不支持或多个 descriptor 同样生成模式未知的目录项，不编造标签。已发布的未知条目仍可浏览；读取子历史时会重试实际日志，并从有效 descriptor 确定模式。准备返回、复用与发布前会重新检查成员集合及已检查来源的修订，也包括读取失败的子日志，使修复后的子日志能够使旧准备缓存失效。来源变化时只读打开重试一次，写打开拒绝发布。取消仍会中止操作。当前 V4 打开跳过发现，并在暴露事件前校验目录字段、唯一性及当前投递归属。
 
 历史格式的 `stat` 与 `list` 修订号需要与根目录 Session 数量成正比的元数据工作。首次正文准备扫描所有所选 header 并解码直属子正文；复用准备缓存仍扫描成员集合并检查修订。只读访问从不发布升级，因此冷进程与被淘汰的准备缓存会重复这些工作。当前 V4 正文读取和修订号避开历史全库扫描。见[实测成本与诊断命令](../../../.agents/notes/implemented/architecture/2026-08-31-released-session-format-migrations.zh.md#catalog-scan-measurements)。
+
+<a id="copies"></a>
+
+### 日志精简器的副本
+
+注册了精简器期间，如果 `<reducer.directory>/<摘要>.pages` 指明的是同一已存储文件和 revision，或 CRC-32 相同的前缀，则从该副本提供日志。只解码文件在该前缀之后存储的内容。副本由页组成，每页最多 64 KiB 文本或 512 个事件，是一个带校验和的 JSONL 行 Zstandard 帧；其后是索引和位于文件末尾的尾部；被中断的写入不会留下尾部。索引保存每页的位置，以及每个事件的类型和它是否添加消息，因此读取方无需读取即可跳过事件。索引旁边保存已注册状态、surface 和关系校验的状态。副本先以临时名称写入，再重命名。
+
+超出精简器内存限制的日志会通过 1 MiB 的窗口。每一行先经过普通读取所用的解码器，每个事件先经过同样的校验，然后才写入页。为打开操作生成的副本一次一个，后台生成的副本也一次一个。历史 generation 会迁移到页中；发布时从页编码，并以分页方式校验暂存文件，而不使用 Worker。
 
 -----
 
@@ -128,6 +136,10 @@ JSONL fork 创建先等待本进程中的父写者存储其已接受的事件（
 | [`src/generation.ts`](src/generation.ts) | 单遍历史还原、有界 stage 编码、源 revision 检查与排他后继发布 |
 | [`src/migration-verifier.ts`](src/migration-verifier.ts) | stage 与竞争 generation 校验的 Worker 生命周期 |
 | [`src/zstd.ts`](src/zstd.ts) | Zstandard 帧压缩、解码与帧扫描 |
+| [`src/reduced-logs.ts`](src/reduced-logs.ts) | 注册了日志精简器期间提供、生成和移除副本 |
+| [`src/event-pages.ts`](src/event-pages.ts) | 页文件及其页的缓存 |
+| [`src/large-logs.ts`](src/large-logs.ts)、[`src/stored-rows.ts`](src/stored-rows.ts) | 解码并校验不保留在内存中的日志 |
+| [`src/pace.ts`](src/pace.ts) | 把长时间工作分成短段 |
 | [`src/win32.ts`](src/win32.ts) | Windows write-through 发布与目录创建 |
 | [`src/deletion.ts`](src/deletion.ts) | 删除预留：重命名为残留、释放与残留删除 |
 

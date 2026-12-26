@@ -58,7 +58,7 @@ export async function readColdSessionLog(
     header: handle.header,
     inheritedEventCount: handle.inheritedEventCount,
     persistedEventCount: SessionLogOffset(events.length),
-    events: [...events, ...interruptedTurnClosers(events)],
+    events: events.concat(interruptedTurnClosers(events)),
     historyStart: read.reduction?.historyStart ?? SessionLogOffset(0),
   }
 }

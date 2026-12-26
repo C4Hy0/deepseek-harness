@@ -9,6 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import {
   type Session,
   SessionSeq,
+  isPagedEvents,
   snapshotSessionEvent,
   type SessionId,
   type SessionSeq as SessionSeqType,
@@ -75,7 +76,7 @@ export {
 export { readColdSessionLog } from './cold-read.ts'
 export type { ColdSessionLog } from './cold-read.ts'
 export { extractSessionEventText } from './extraction.ts'
-export { buildSessionEventRecords, buildSessionEventSearchDocuments } from './documents.ts'
+export { buildSessionEventRecords, buildSessionEventSearchDocuments, sessionEventSearchDocuments } from './documents.ts'
 export {
   compileSessionTextFilter,
   filterSessionEventDocuments,
@@ -212,7 +213,7 @@ export abstract class SessionQueryEngine extends Service {
     return {
       session: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
-      events: loaded.events.map(snapshotSessionEvent),
+      events: isPagedEvents(loaded.events) ? loaded.events : loaded.events.map(snapshotSessionEvent),
       historyStart: loaded.historyStart,
     }
   }

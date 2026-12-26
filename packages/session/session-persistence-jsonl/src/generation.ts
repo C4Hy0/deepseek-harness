@@ -9,6 +9,7 @@
 
 import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
 import { createHash, randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import {
   link as fsLink,
   lstat as fsLstat,
@@ -26,17 +27,21 @@ import { scheduler } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { constants, createZstdCompress } from 'node:zlib'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
 import { BlockAssembler, expandAssistantStream } from '@deepseek-ai/dsh-llm'
-import { SessionFormatError } from '@deepseek-ai/dsh-session-format'
+import { SessionFormatError, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import type {
   SessionFormatArtifact,
   SessionFormatJsonValue,
   SessionFormatRestore,
 } from '@deepseek-ai/dsh-session-format'
+import { assertReleasedV4Header } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { validateStoredEvents } from '@deepseek-ai/dsh-session-persistence'
 import type { JsonlCompression } from './format.ts'
 import { generationLogFilename, logSuffix, SessionLogScanner } from './format.ts'
+import { feedStoredText, readStoredPages, type LogIntake } from './large-logs.ts'
+import type { Pace } from './pace.ts'
 import { publishNewFileWin32 } from './win32.ts'
 import {
   compressZstdFrame,
@@ -92,6 +97,8 @@ export interface PrepareJsonlMigrationOptions {
     expectedPrefix?: JsonlExpectedPrefix,
     signal?: AbortSignal,
   ) => Promise<JsonlVerifiedGeneration>
+  /** Decode a log that should not be held: `format.createRestore` has to collect its events in this intake. */
+  readonly paged?: { readonly intake: LogIntake; readonly pace: Pace }
   readonly signal?: AbortSignal
 }
 
@@ -480,6 +487,92 @@ async function decodeStreamingMigration(
   }
 }
 
+/** Like {@link decodeStreamingMigration} for a file that should not be held; the restore collects the events elsewhere. */
+async function decodePagedMigration(
+  path: string, compression: JsonlCompression, sourceVersion: number, format: Pick<JsonlGenerationFormatAdapter, 'createRestore'>,
+  pace: Pace, validateHistoricalHeader?: PrepareJsonlMigrationOptions['validateHistoricalHeader'],
+): Promise<{ readonly artifact: SessionFormatArtifact; readonly identity: JsonlPhysicalIdentity }> {
+  const reading: { parser?: MigratingJsonlRows } = {}
+  const parser = (): MigratingJsonlRows => reading.parser as MigratingJsonlRows
+  const text = await feedStoredText(path, compression, {
+    async header(record) { reading.parser = (await startMigrationStream(record, sourceVersion, format, validateHistoricalHeader)).parser },
+    write(chunk) { parser().write(chunk) },
+    endFrames() { parser().assertCompleteFramesEndOnRecord() },
+  }, pace)
+  const newline = text.recovered?.lastIndexOf(0x0A) ?? -1
+  if (text.recovered !== undefined && newline !== -1) parser().write(text.recovered.subarray(0, newline + 1))
+  return { artifact: parser().finish(), identity: text.identity }
+}
+
+/** Apply the checks that the format catalog applies to a migrated artifact in memory. */
+async function validatePagedMigration(
+  artifact: SessionFormatArtifact, sourceVersion: number, intake: LogIntake, pace: Pace,
+): Promise<SessionFormatArtifact> {
+  try {
+    assertReleasedV4Header(artifact.header)
+    const inheritedEventCount = SessionLogOffset(artifact.inheritedEventCount)
+    const marker = intake.lastInheritedMarker
+    if (artifact.header.isSeeded ? marker !== artifact.inheritedEventCount : marker !== undefined) {
+      throw /* plain-error: Wrapped below. */ new Error('its inherited cut disagrees with its last inherited end-seed marker')
+    }
+    await intake.finish({ header: artifact.header as object as SessionHeader, inheritedEventCount }, pace)
+  } catch (error: unknown) {
+    pace.check()
+    if (error instanceof SessionFormatUnsupportedMigrationError) throw error
+    throw new SessionFormatUnsupportedMigrationError(
+      `Session migration from v${sourceVersion} to v${artifact.header.version} refuses the transformed artifact: `
+      + (error instanceof Error ? error.message : String(error)),
+      { cause: error },
+    )
+  }
+  return artifact
+}
+
+/**
+ * Verify a staged or competing current generation like the isolated verifier does, without holding it.
+ * @param path - file to verify.
+ * @param compression - configured physical encoding.
+ * @param expectedId - Session identity expected in the header.
+ * @param expectedEventCount - exact logical event count expected after decoding.
+ * @param expectedPrefix - verified migration prefix; an append tail may be present and is not validated.
+ * @param intake - receives the events and checks them.
+ * @param pace - divides the work.
+ * @returns stable physical identity and digest for publication comparison.
+ */
+export async function verifyPagedGeneration(
+  path: string, compression: JsonlCompression, expectedId: string, expectedEventCount: number,
+  expectedPrefix: JsonlExpectedPrefix | undefined, intake: LogIntake, pace: Pace,
+): Promise<JsonlVerifiedGeneration> {
+  const before = await fsStat(path, { bigint: true })
+  const bytes = expectedPrefix?.bytes ?? Number(before.size)
+  if (Number(before.size) < bytes) throw /* plain-error: Publication wraps and reports it. */ new Error('target bytes are shorter than the migrated generation')
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path, { end: bytes - 1 })) hash.update(chunk as Buffer)
+  const digest = hash.digest('hex')
+  if (expectedPrefix !== undefined) {
+    if (digest !== expectedPrefix.digest) throw /* plain-error: Publication wraps and reports it. */ new Error('target bytes do not begin with the migrated generation')
+    return { identity: before, bytes, digest }
+  }
+  const read = await readStoredPages(path, compression, intake, pace, { recover: false })
+  await intake.finish(read, pace)
+  if (read.position.byteLength !== bytes) throw /* plain-error: Publication wraps and reports it. */ new Error('current session generation has a torn physical tail')
+  if (read.header.id !== expectedId) throw /* plain-error: Publication wraps and reports it. */ new Error(`current session generation contains id "${read.header.id}", expected "${expectedId}"`)
+  if (intake.events.length !== expectedEventCount) {
+    throw /* plain-error: Publication wraps and reports it. */ new Error(`current session generation contains ${intake.events.length} events, expected ${expectedEventCount}`)
+  }
+  if (intake.surfaceCheckpoint() === undefined) {
+    validateSessionLog(read.header, intake.events, read.inheritedEventCount, 'shared-frozen', currentSessionMessageProjections)
+  }
+  for (const [index, event] of intake.events.entries()) {
+    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
+    assertAssistantStream(event, index)
+    if (pace.isDue) await pace.rest()
+  }
+  const after = await fsStat(path, { bigint: true })
+  if (identity(before) !== identity(after)) throw /* plain-error: Publication wraps and reports it. */ new Error('current session generation changed during verification')
+  return { identity: after, bytes, digest }
+}
+
 /**
  * Read and validate one complete current generation for an isolated verifier.
  * @param path - staged or competing current-generation path.
@@ -552,26 +645,29 @@ async function verifyCurrentGeneration(
 /** Fully replay embedded streams only inside isolated current-generation verification. */
 function assertCurrentAssistantStreams(events: readonly SessionEvent[]): void {
   for (const [index, event] of events.entries()) {
-    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
-    const assembler = new BlockAssembler()
-    let timed: ReturnType<typeof expandAssistantStream>
-    try {
-      timed = expandAssistantStream(event.data.stream)
-      for (const member of timed) assembler.push(member.chunk)
-    } catch (error: unknown) {
-      throw new Error(`seed ${event.type} at index ${index} has an invalid embedded stream`, { cause: error })
-    }
-    if (event.type === 'assistant/attempt' || timed.length === 0) continue
-    const content = event.data.interrupted === true ? assembler.interruptedBlocks() : assembler.blocks()
-    if (!isDeepStrictEqual(event.data.message.content, content)) {
-      throw new Error(`seed assistant/message at index ${index} content disagrees with its embedded stream`)
-    }
-    if (!isDeepStrictEqual(event.data.usage, assembler.usage)) {
-      throw new Error(`seed assistant/message at index ${index} usage disagrees with its embedded stream`)
-    }
-    if (!isDeepStrictEqual(event.data.message.source.replayState, assembler.replayState)) {
-      throw new Error(`seed assistant/message at index ${index} replay state disagrees with its embedded stream`)
-    }
+    if (event.type === 'assistant/message' || event.type === 'assistant/attempt') assertAssistantStream(event, index)
+  }
+}
+
+function assertAssistantStream(event: SessionEvent<'assistant/message' | 'assistant/attempt'>, index: number): void {
+  const assembler = new BlockAssembler()
+  let timed: ReturnType<typeof expandAssistantStream>
+  try {
+    timed = expandAssistantStream(event.data.stream)
+    for (const member of timed) assembler.push(member.chunk)
+  } catch (error: unknown) {
+    throw new Error(`seed ${event.type} at index ${index} has an invalid embedded stream`, { cause: error })
+  }
+  if (event.type === 'assistant/attempt' || timed.length === 0) return
+  const content = event.data.interrupted === true ? assembler.interruptedBlocks() : assembler.blocks()
+  if (!isDeepStrictEqual(event.data.message.content, content)) {
+    throw new Error(`seed assistant/message at index ${index} content disagrees with its embedded stream`)
+  }
+  if (!isDeepStrictEqual(event.data.usage, assembler.usage)) {
+    throw new Error(`seed assistant/message at index ${index} usage disagrees with its embedded stream`)
+  }
+  if (!isDeepStrictEqual(event.data.message.source.replayState, assembler.replayState)) {
+    throw new Error(`seed assistant/message at index ${index} replay state disagrees with its embedded stream`)
   }
 }
 
@@ -957,17 +1053,20 @@ async function prepareMigration(
   if (sourceVersion >= format.currentVersion) {
     throw new Error(`migration preparation requires a historical source, got v${sourceVersion}`)
   }
-  const source = await readStableSnapshot(sourcePath, signal, internals.fs)
+  const { paged } = options
+  let source: { readonly identity: JsonlPhysicalIdentity }
   let artifact: SessionFormatArtifact
   try {
-    artifact = await decodeStreamingMigration(
-      source.bytes,
-      compression,
-      sourceVersion,
-      format,
-      options.validateHistoricalHeader,
-      signal,
-    )
+    if (paged === undefined) {
+      const { bytes, identity: stable } = await readStableSnapshot(sourcePath, signal, internals.fs)
+      source = { identity: stable }
+      artifact = await decodeStreamingMigration(bytes, compression, sourceVersion, format, options.validateHistoricalHeader, signal)
+    } else {
+      const { pace } = paged
+      const decoded = await decodePagedMigration(sourcePath, compression, sourceVersion, format, pace, options.validateHistoricalHeader)
+      source = decoded
+      artifact = await validatePagedMigration(decoded.artifact, sourceVersion, paged.intake, paged.pace)
+    }
   } catch (error: unknown) {
     if (format.isUnsupportedMigrationError?.(error) === true) {
       throw new JsonlGenerationUnsupportedMigrationError(sourceVersion, error)
@@ -1036,6 +1135,7 @@ const defaultGenerationRuntime = createJsonlGenerationRuntime()
  * @param compression - source encoding.
  * @param format - codec/restore factory, independent of current-generation publication.
  * @param signal - cancellation observed during source reads and decode yields.
+ * @param pace - divides the work on a source that should not be held; `format` then has to collect the events elsewhere.
  * @returns decoded artifact and physical source identity for later revalidation.
  * @throws SessionFormatError for physical decoding failures; storage, cancellation, and unsupported migration errors retain their category.
  */
@@ -1045,10 +1145,12 @@ export async function readDecodedJsonlSource(
   compression: JsonlCompression,
   format: Pick<JsonlGenerationFormatAdapter, 'createRestore'>,
   signal?: AbortSignal,
+  pace?: Pace,
 ): Promise<{ artifact: SessionFormatArtifact; identity: JsonlPhysicalIdentity }> {
-  const source = await readStableJsonlFile(path, signal)
+  const source = pace === undefined ? await readStableJsonlFile(path, signal) : undefined
   let artifact: SessionFormatArtifact
   try {
+    if (source === undefined) return await decodePagedMigration(path, compression, version, format, pace as Pace)
     artifact = await decodeStreamingMigration(source.bytes, compression, version, format, undefined, signal)
   } catch (error: unknown) {
     if (signal?.aborted || error instanceof SessionFormatError) throw error

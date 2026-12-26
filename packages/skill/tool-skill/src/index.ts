@@ -12,7 +12,7 @@ import z from '@deepseek-ai/schemastery'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionSeq, type UserMessage } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type Session, type SessionEvent, type UserMessage } from '@deepseek-ai/dsh-session'
 import {
   escapeText,
   isModelInvocable,
@@ -402,15 +402,27 @@ function readCatalogEntries(source: unknown): SkillCatalogSource['entries'] | un
   return readable
 }
 
-function catalogHistory(agent: Agent): { visibleDigest?: string; published: boolean } {
-  const visible = new Set(agent.session.surface.nodes)
-  let published = false
-  for (let index = agent.session.seq - 1; index >= 0; index -= 1) {
+/** Committed events from the newest backward; a stored log is searched for user messages alone. */
+function* eventsNewestFirst(session: Session): Generator<SessionEvent, void, void> {
+  const { stored } = session.readonlyView()
+  if (stored !== undefined) {
+    yield* stored.ofTypes(new Set(['user/message']), 'newest-first')
+    return
+  }
+  for (let index = session.seq - 1; index >= 0; index -= 1) {
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    const event = agent.session.eventAt(SessionSeq(index))
+    const event = session.eventAt(SessionSeq(index))
     if (event === undefined) {
       throw new Error(`skill catalog cannot read seq ${String(index)} below the current Session length`)
     }
+    yield event
+  }
+}
+
+function catalogHistory(agent: Agent): { visibleDigest?: string; published: boolean } {
+  const visible = new Set(agent.session.surface.nodes)
+  let published = false
+  for (const event of eventsNewestFirst(agent.session)) {
     if (event.type !== 'user/message' || event.data.source.kind !== 'skill-catalog') continue
     const entries = readCatalogEntries(event.data.source)
     if (entries === undefined) continue

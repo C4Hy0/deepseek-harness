@@ -180,33 +180,33 @@ describe('ArraySessionData', () => {
     await expect(data.close()).resolves.toBeUndefined()
   })
 
-  it('substitutes held events for later reads, through its view and in the log its Session shares', () => {
-    const data = detached('substituted')
-    const sessionLog = [...data.snapshotEvents()]
-    data.shareLog(sessionLog)
+  it('replaces its first events for later reads, through its view and in the log of its Session', () => {
+    const data = detached('replaced')
+    const shared = vi.fn()
+    data.shareLog(shared)
     const before = data.snapshotEvents()
     const [start, end] = before
     if (start === undefined || end === undefined) throw new Error('the fixture holds one closed turn')
-    const substitute = Object.freeze({ ...end })
-    data.readonlyView().substituteEvents?.([substitute], undefined)
+    const replacement = Object.freeze({ ...start })
+    data.readonlyView().replaceHistory?.([replacement], undefined)
 
-    expect(data.snapshotEvents()[1]).toBe(substitute)
-    expect(data.eventAt(SessionSeq(1))).toBe(substitute)
-    expect(sessionLog).toEqual([start, substitute])
-    expect(sessionLog[1]).toBe(substitute)
-    expect(before[1]).toBe(end)
+    expect(data.snapshotEvents()[0]).toBe(replacement)
+    expect(data.eventAt(SessionSeq(0))).toBe(replacement)
+    expect(data.eventAt(SessionSeq(1))).toBe(end)
+    expect(shared).toHaveBeenCalledExactlyOnceWith([replacement])
+    expect(before[0]).toBe(start)
     expect(data.seq).toBe(2)
   })
 
-  it('reports the reduction of its last substitution, also through its view, and has no stored history to restore', async () => {
+  it('reports the reduction of its last replacement, also through its view, and has no stored history to restore', async () => {
     const data = detached('reduced')
     const reduction = { historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {} }
     expect(data.readonlyView().reduction).toBeUndefined()
-    data.substituteEvents([], reduction)
+    data.replaceHistory([], reduction)
     expect(data.readonlyView().reduction).toBe(reduction)
     await data.readonlyView().restoreHistory?.()
     expect(data.reduction).toBe(reduction)
-    data.substituteEvents([], undefined)
+    data.replaceHistory([], undefined)
     expect(data.readonlyView().reduction).toBeUndefined()
   })
 
@@ -217,18 +217,15 @@ describe('ArraySessionData', () => {
     expect(options.seed?.slice(0, 4).map(event => event.time)).toEqual([99, 99, 2, 3])
   })
 
-  it('refuses a substitute that is not the event held at its seq, before replacing any', () => {
+  it('refuses events that are not those of the log, before replacing any', () => {
     const data = detached('mismatched')
     const [start, end] = data.snapshotEvents()
     if (start === undefined || end === undefined) throw new Error('the fixture holds one closed turn')
     const refused = [
-      { ...end, seq: SessionSeq(9) },
-      { ...end, time: end.time + 1 },
-      { ...start, seq: end.seq, time: end.time },
-    ] as SessionEvent[]
-    for (const event of refused) {
-      expect(() => { data.substituteEvents([{ ...start }, event], undefined) })
-        .toThrow(expect.objectContaining({ code: SESSION_EVENT_MISMATCH }))
+      [{ ...start }, { ...start, seq: end.seq }], [{ ...start }, { ...end }, { ...start, seq: SessionSeq(2) }],
+    ] as SessionEvent[][]
+    for (const events of refused) {
+      expect(() => { data.replaceHistory(events, undefined) }).toThrow(expect.objectContaining({ code: SESSION_EVENT_MISMATCH }))
     }
     expect(data.snapshotEvents()[0]).toBe(start)
     expect(data.snapshotEvents()[1]).toBe(end)

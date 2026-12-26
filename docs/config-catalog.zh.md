@@ -5070,16 +5070,12 @@ export type PythonEnvironment = 'workspace-dependencies' | 'user'
 - `source`: [`packages/experimental/sparse-session/src/index.ts`](../packages/experimental/sparse-session/src/index.ts)
 
 ```ts config-catalog
-/** Where reduced copies are saved and when live Sessions are reduced. */
+/** Where copies are saved and when live Sessions are reduced. */
 export interface Config {
-  /** Directory for reduced copies that speed up opening; it never holds Session logs. */
+  /** Directory for copies that Sessions are opened from; it never holds Session logs. */
   readonly directory: string
   /** Milliseconds between the cause of a reduction and the reduction of a live Session. */
   readonly delayMs: number
-  /** Milliseconds a complete log decoded for a reader stays in memory, for an Agent that starts from it. */
-  readonly completeLogReuseMs: number
-  /** Most bytes of decoded log text that opening one stored Session holds in memory. */
-  readonly maxDecodedLogBytes: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-sparse-session -->

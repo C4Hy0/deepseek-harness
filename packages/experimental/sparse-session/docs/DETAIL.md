@@ -3,11 +3,10 @@
 Without this plugin, every open session keeps its complete history in memory, including everything a compaction already removed from the agent's context. With it, DSH works only with the history the agent still uses.
 
 - **Older messages are not available.** Messages from before the last compaction disappear from the conversation, its timeline, and search. The top of the conversation says that older messages are unavailable.
-- **Less memory.** The released history stays neither in memory nor in a temporary file.
-- **Faster opening.** After a compacted session was opened once with the plugin, later opens skip the older part of the saved file. The first open takes longer than without the plugin.
-- **A limit for very large sessions.** A session too large to load at once is read piece by piece instead, so opening it does not fill your memory. If even the part the agent still uses is too large, the session does not open and a message says what to do.
+- **Fast opening.** After you turn the plugin on, it prepares your saved sessions in the background, newest first, so that even very large ones open almost at once. Archived sessions are left out.
+- **Little memory.** Very large sessions are read from disk piece by piece while you use them. DSH decides by itself how much memory to use, from what is free on your computer. No session is too large to open.
 
-Sessions and subagents that were never compacted do not change.
+Sessions and subagents that were never compacted keep all their messages. They only open faster.
 
 ## Your history is safe
 
@@ -16,4 +15,5 @@ Saved sessions are written exactly as before, complete, and are never changed by
 ## Good to know
 
 - Exporting a session, or copying it as Markdown, is refused while its older messages are unavailable, so that you never get an incomplete export by accident. Turn the plugin off to export.
-- Small copies that speed up opening are kept in `cache/sparse-session` inside the DSH home folder. They contain only the part of a session the agent still uses, and are deleted when you turn the plugin off.
+- The copies that sessions open from are kept in `cache/sparse-session` inside the DSH home folder. For sessions that were never compacted they take about as much space as the saved sessions. Preparation stops by itself when the disk gets full. All copies are deleted when you turn the plugin off.
+- Preparing many sessions for the first time can take a while. You can keep working; a session you open is prepared right away.

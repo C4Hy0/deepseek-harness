@@ -84,9 +84,7 @@ interface ApiSessionComposition {
 }
 
 /** Failures produced while resolving one ordinary Session identity to its live Agent. */
-export type ApiSessionAgentError = RemoteError<
-  'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'session/log-too-large' | 'gateway/internal'
->
+export type ApiSessionAgentError = RemoteError<'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'gateway/internal'>
 
 /** Result of resolving one ordinary Session identity to its live Agent. */
 export type ApiSessionAgentResult =
@@ -201,10 +199,6 @@ export class ApiSessionAgentController {
       }
       if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
         return { error: new RemoteError('session/writer-held', error.message, { sessionId }) }
-      }
-      if (error instanceof Error && (error.name === 'SessionLogTooLargeError'
-        || (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_LOG_TOO_LARGE'))) {
-        return { error: new RemoteError('session/log-too-large', error.message, { sessionId }) }
       }
       return {
         error: new RemoteError(

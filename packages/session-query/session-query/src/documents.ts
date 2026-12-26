@@ -39,22 +39,33 @@ export function buildSessionEventSearchDocuments(
   events: readonly SessionEvent[],
   historyStart = 0,
 ): SessionEventSearchDocument[] {
+  return [...sessionEventSearchDocuments(sessionId, events, historyStart)]
+}
+
+/**
+ * Like {@link buildSessionEventSearchDocuments}, one document at a time.
+ * @param sessionId - Session the events belong to.
+ * @param events - contiguous log from seq 0.
+ * @param historyStart - seq before which events lost their content; they yield no document.
+ * @returns the documents in seq order; the surface is folded before the first one.
+ */
+export function* sessionEventSearchDocuments(
+  sessionId: SessionId, events: readonly SessionEvent[], historyStart = 0,
+): Generator<SessionEventSearchDocument, void, void> {
   const surfaceBySeq = classifySurface(events)
-  const documents: SessionEventSearchDocument[] = []
   for (const event of events) {
     if (event.seq < historyStart) continue
     const text = extractSessionEventText(event)
     if (text.length === 0) continue
-    documents.push({
+    yield {
       sessionId,
       seq: event.seq,
       type: event.type,
       time: event.time,
       surface: surfaceBySeq.get(event.seq) ?? 'log-only',
       text,
-    })
+    }
   }
-  return documents
 }
 
 function classifySurface(events: readonly SessionEvent[]): Map<SessionSeq, SessionEventSurface> {

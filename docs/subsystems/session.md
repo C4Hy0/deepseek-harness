@@ -970,24 +970,27 @@ interface ReadonlySessionData {
    * @returns a frozen array; the full-log array is reused until the next append.
    */
   snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[]
+  /** Present while events are read from storage when they are used; for searches that should not read them all. */
+  readonly stored?: StoredSessionEvents | undefined
   /**
-   * Present while events below its `historyStart` may have lost their content;
-   * see {@link substituteEvents}. Absent for data that holds its complete log.
+   * Present when the log was opened through a reduced copy or its history was replaced; see {@link replaceHistory}.
+   * Events below its `historyStart` may have lost their content; `historyStart` 0 means that every event is complete.
    */
   readonly reduction?: SessionHistoryReduction | undefined
   /**
-   * Replace held events by others with the same seq, type, and time, and set
-   * {@link reduction}. The replacement reaches this data and the Session
-   * constructed over it; an array returned by an earlier read keeps the
-   * original events. Nothing is stored, and the log keeps its length and order.
-   * Registered states continue from the values they hold. Data that does not
-   * hold its events as objects omits this member.
-   * @param events - deeply frozen replacements.
+   * Replace the first events by equal ones, for example by events that are
+   * read from storage when they are used, or by events without their content,
+   * and set {@link reduction}. The replacement reaches this data and the
+   * Session constructed over it; an array returned by an earlier read keeps
+   * the original events. Nothing is stored, and the log keeps its length and
+   * order. Registered states continue from the values they hold. Data that
+   * does not hold its events as an array omits this member.
+   * @param events - deeply frozen events from seq 0 on, not more than the log holds.
    * @param reduction - facts about the content the log now lacks, or undefined when every event is complete again.
-   * @throws `HarnessError` with code {@link SESSION_EVENT_MISMATCH}, before replacing anything, when the data holds
-   *   no event at a seq or the held event's type or time differs.
+   * @throws `HarnessError` with code {@link SESSION_EVENT_MISMATCH}, before replacing anything, when an event's type
+   *   differs from the held one.
    */
-  substituteEvents?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void
+  replaceHistory?(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void
   /**
    * Read the complete stored events again and end {@link reduction}. Does
    * nothing for complete data. Data without stored history omits this member.
@@ -1044,13 +1047,13 @@ interface SessionData extends ReadonlySessionData {
    */
   append(events: readonly SessionEvent[]): void
   /**
-   * Receive the array in which the Session constructed over this data keeps
-   * its accepted events, so that {@link ReadonlySessionData.substituteEvents}
-   * reaches it. Only the `Session` constructor calls this, once. Data without
-   * `substituteEvents` omits this member.
-   * @param log - the Session's array, holding the event of seq `n` at index `n`; the Session alone appends to it.
+   * Learn how to change the events that the Session constructed over this data
+   * keeps, so that {@link ReadonlySessionData.replaceHistory} reaches it. Only
+   * the `Session` constructor calls this, once. Data without `replaceHistory`
+   * omits this member.
+   * @param replace - puts equal events in place of the Session's first ones.
    */
-  shareLog?(log: SessionEvent[]): void
+  shareLog?(replace: (prefix: readonly SessionEvent[]) => void): void
   /**
    * Write the buffered prefix that storage has not received yet: seed events,
    * inherited or resume markers, and synthetic recovery closers. Call this
@@ -1115,6 +1118,11 @@ interface SessionStateDefinition<K extends string, S> {
    * @returns the next state; the same reference when the event does not change it.
    */
   readonly apply: (state: S, event: SessionEvent) => S
+  /**
+   * Types of the events that can change the state; for any other type `apply` returns `state` itself. A fold over a log
+   * that is read from storage then skips the other events. Omitted, every event is applied.
+   */
+  readonly eventTypes?: ReadonlySet<string>
 }
 ```
 
@@ -1532,9 +1540,10 @@ getStates(data: ReadonlySessionData, keys?: SessionStateKeySelection): SessionSt
  * @param header - header of the log.
  * @param inheritedEventCount - number of leading events inherited from the fork parent.
  * @param keys - optional key selection; omitted folds every registered key.
- * @returns the fold, which starts before seq 0.
+ * @param rows - stored values to continue from; a state without a usable row starts before seq 0.
+ * @returns the fold; a state ignores events other than the one after its last.
  */
-createStateFold(header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection): SessionStateFold
+createStateFold( header: SessionHeader, inheritedEventCount: SessionLogOffset, keys?: SessionStateKeySelection, rows?: SessionStoredStateRows, ): SessionStateFold
 
 /**
  * Read the stored states of a Session from the persisted cache: decodes the

@@ -145,6 +145,14 @@ surface 事件（`system/message`、`developer/message`、`user/message`、`assi
 
 `ToolCallRecovery` 为实时步骤提供同样的跟踪：驱动方把每个已提交事件交给 `observe()`，并在关闭步骤前从 `results()` 读取待补的结果。
 
+<a id="paged-events"></a>
+
+### 在使用时从存储读取事件
+
+`createPagedEvents(pages, sink?, before?)` 返回一个普通的事件数组，其事件由 `pages` 按需提供，用于不应保留在内存中的日志。索引、迭代、`slice`、`concat` 和追加照常工作；`slice` 和 `concat` 返回的仍是分页数组，而 `map` 等方法和展开语法会在内存中保留其返回的内容。前面的事件不能被替换或移除。页只包含通过 Session 日志校验的事件，因此 `checkSessionLog` 和 Session 构造不会对它们重复校验。`replaceEventPrefix(prefix, events)` 用等同的事件替换前若干个事件，`isPagedEvents(events)` 说明读取数组时是否可能读取存储。
+
+`eventsOfTypes(events, types, order?)` 从任一端遍历某些类型的事件，不会为其他事件读取任何内容。在整个日志中搜索时请使用它。
+
 ### 编码序列号区间
 
 `encodeSeqRanges(values)` 与 `decodeSeqRanges(value, maxEntries?)` 在 `sourceEventSeqs` 列表的内存形式与更短的 JSON 形式之间转换。编码把每段三个及以上连续的序列号替换为包含两端的 `[start, end]` 对，因此 `[1, 2, 3, 5, 6, 9]` 变为 `[[1, 3], 5, 6, 9]`；不是严格递增的列表原样复制返回，不生成区间对。解码展开区间对，并在以下情况抛出 `TypeError`：值不是数组；条目既不是非负安全整数，也不是满足 `start <= end` 的 `[start, end]` 对；展开后的列表超过 `maxEntries`；含区间对的列表不是严格递增。
@@ -189,6 +197,7 @@ surface 事件（`system/message`、`developer/message`、`user/message`、`assi
 | [`src/validation.ts`](src/validation.ts) | Session 构造与 `validateSessionLog` 共用的头部、事件信封、序号与继承切点校验；头部构建 |
 | [`src/fork.ts`](src/fork.ts)、[`src/fork-error.ts`](src/fork-error.ts) | `buildForkSeed`；`SessionForkError` 及其错误代码 |
 | [`src/repair.ts`](src/repair.ts) | 失败步骤、中断日志与 fork 种子共享的工具结果恢复 |
+| [`src/paged-events.ts`](src/paged-events.ts) | 从存储读取事件的事件数组 |
 | [`src/seq-ranges.ts`](src/seq-ranges.ts) | `sourceEventSeqs` 列表的区间形式 |
 | [`src/known-event-types.ts`](src/known-event-types.ts) | 生成的已知事件类型集合与消息投影事件类型集合 |
 

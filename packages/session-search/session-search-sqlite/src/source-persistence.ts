@@ -115,6 +115,8 @@ export class PersistenceSource {
   private readonly dirty = new Map<SessionId, LiveBuffer>()
   /** Seeded creations, direct persistence writes, and disposed live Sessions reconciled by point `stat` on the next update. */
   private readonly dropped = new Set<SessionId>()
+  /** Sessions whose older events changed without a new revision, until their log is read again. */
+  private readonly outdated = new Set<SessionId>()
   /** Sessions the persistence service does not store; their live events are ignored. */
   private readonly unstored = new Set<SessionId>()
   /** Unreadable revisions wait for a revision change or a targeted read. */
@@ -166,6 +168,7 @@ export class PersistenceSource {
     this.known.clear()
     this.outstanding.clear()
     this.failed.clear()
+    this.outdated.clear()
     this.unstored.clear()
   }
 
@@ -227,6 +230,23 @@ export class PersistenceSource {
   }
 
   /**
+   * Read Sessions again whose older events lost their content or became complete again, so queries find what readers
+   * are offered.
+   * @param sessionId - the Session, or `undefined` when any stored Session may be affected.
+   */
+  historyChanged(sessionId: SessionId | undefined): void {
+    // The revisions of stored Sessions change with their content; only this process indexes live ones ahead of theirs.
+    if (sessionId === undefined) this.listedAt = undefined
+    for (const id of sessionId === undefined ? [...this.live.keys()] : [sessionId]) {
+      if (this.unstored.has(id)) continue
+      this.outdated.add(id)
+      this.dirty.delete(id)
+      this.live.delete(id)
+      this.dropped.add(id)
+    }
+  }
+
+  /**
    * Index one bounded slice of the outstanding work, newest Sessions first, so a
    * query that runs before the build finishes still finds recent text.
    * @param stopped - reports that the provider closed or replaced the index, so work ends before its next write.
@@ -279,7 +299,7 @@ export class PersistenceSource {
       if (buffer?.first !== undefined) return this.flushBuffer(id, buffer)
       // Live progress this process wrote is current; stored progress is current only at the stored revision.
       const state = this.state(id)
-      if (buffer !== undefined && state?.live_writer === this.instance) return true
+      if (buffer !== undefined && state?.live_writer === this.instance && !this.outdated.has(id)) return true
       const snapshot = await this.fromStore(persistence => persistence.stat(id))
       if (snapshot === undefined) {
         this.forget(id, state)
@@ -361,6 +381,7 @@ export class PersistenceSource {
     this.known.delete(id)
     this.outstanding.delete(id)
     this.failed.delete(id)
+    this.outdated.delete(id)
   }
 
   /** Record a point read that a running listing's older snapshot must not override. */
@@ -421,7 +442,7 @@ export class PersistenceSource {
    */
   private async flushBuffer(id: SessionId, buffer: LiveBuffer): Promise<boolean> {
     const current = this.state(id)
-    const state = current?.live_writer === this.instance && (buffer.first as number) <= current.indexed_count
+    const state = current?.live_writer === this.instance && !this.outdated.has(id) && (buffer.first as number) <= current.indexed_count
       ? current : await this.readMissing(id)
     if (state === undefined || (buffer.first as number) > state.indexed_count) {
       buffer.waiting = true
@@ -526,7 +547,7 @@ export class PersistenceSource {
   }
 
   private storedChanged(snapshot: SessionPersistenceSnapshot, state: RowOf<typeof STATE_ROW> | undefined): boolean {
-    const changed = state?.revision !== snapshot.revision || (state.live_writer !== null
+    const changed = this.outdated.has(snapshot.header.id) || state?.revision !== snapshot.revision || (state.live_writer !== null
       && !(state.live_writer === this.instance && this.live.has(snapshot.header.id)) && !this.writerRuns(state.live_writer))
     if (!changed) {
       this.failed.delete(snapshot.header.id)
@@ -619,7 +640,9 @@ export class PersistenceSource {
    * @returns whether the index now holds the whole log read.
    */
   private async read(header: SessionHeader, revision: string, budget: SliceBudget): Promise<boolean> {
-    const kept = this.partial?.id === header.id && this.partial.revision === revision ? this.partial : undefined
+    // A change that arrives while the log is read marks the Session again.
+    const isOutdated = this.outdated.delete(header.id)
+    const kept = !isOutdated && this.partial?.id === header.id && this.partial.revision === revision ? this.partial : undefined
     const { inherited, events } = kept ?? await this.fromStore(async (persistence) => {
       const handle = await persistence.open(header.id, 'read')
       let log: { readonly inherited: number; readonly events: readonly SessionEvent[] }

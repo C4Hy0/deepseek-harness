@@ -8,6 +8,7 @@
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { MessageId, ToolCallId, ToolResultMessage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
+import { isPagedEvents, openTurnEvents } from './paged-events.ts'
 import { SessionSeq } from './types.ts'
 import type { SessionEvent, SessionSeq as SessionSeqType } from './types.ts'
 
@@ -54,7 +55,8 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
   let openTurn: number | null = null
   let openStep: number | null = null
   const recovery = new ToolCallRecovery(cause)
-  for (const event of events) {
+  // Closed turns leave no trace in what follows, so stored ones need not be read.
+  for (const event of isPagedEvents(events) ? openTurnEvents(events) : events) {
     recovery.observe(event)
     switch (event.type) {
       case 'turn/start':

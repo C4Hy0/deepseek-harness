@@ -155,7 +155,7 @@ kind: "package-bundle"
 - **旧消息中提到的名称** —— 对话中较早的消息保留其写入时所显示的名称。
 
 <a id="dev-note"></a>
-### 开发说明
+### 开发备注
 
 <details>
 <summary>维护者的工作上下文 — 点击展开</summary>

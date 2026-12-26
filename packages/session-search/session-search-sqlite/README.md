@@ -92,6 +92,8 @@ The provider counts known Sessions and outstanding revisions as it builds. A fai
 
 Live events in this process are buffered until a query, and blank creations touch no storage until their first event arrives. A gap or a buffer of more than `maxLiveBufferEvents` searchable events falls back to persistence. Disposing a Session drops its buffer and queues a point `stat` reconciliation on the next update. When instances share an index, the instance and process id identify live events that another process has not persisted yet.
 
+When `session-data/history-changed` reports that the older events of a Session lost their content or became complete again, as with [`dsh-sparse-session`](../../experimental/sparse-session/README.md), the next update reads its log again and replaces its index entries, also while the Session is live.
+
 **File size.** The index file uses incremental auto-vacuum. After a checkpoint, SQLite truncates the WAL to 4 MiB, and an automatic checkpoint runs every 256 pages (4 MiB), so the WAL stays near that size outside one large transaction. When an update has nothing left to write and free pages reach both 256 pages and one twentieth of the file, as after deleted or vanished Sessions, the provider returns 256 free pages to the file system, about 16 ms of work on Apple Silicon, and schedules another paced slice while enough remain. A batch of deletions therefore shrinks the file in short passes without rewriting it, and a smaller free list stays for reuse.
 
 | Source file | Role |

@@ -5,12 +5,13 @@ import { basename } from 'node:path'
 import { historicalSessionFormatCatalog, sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { historicalChildCatalogSource } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
-import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionFormatEvent, SessionFormatJsonObject } from '@deepseek-ai/dsh-session-format'
+import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { parseGenerationLogFilename } from './format.ts'
 import type { JsonlCompression } from './format.ts'
 import { JsonlGenerationSourceChangedError, readDecodedJsonlSource } from './generation.ts'
 import type { JsonlPhysicalIdentity } from './generation.ts'
+import type { Pace } from './pace.ts'
 
 /** Per-parent supplemental facts and the source checks required before serving or publishing them. */
 interface PreparedCatalogFacts {
@@ -26,6 +27,7 @@ interface PreparedCatalogFacts {
  * @param sources - header-indexed direct children in the selected source corpus.
  * @param compression - configured source encoding.
  * @param signal - cancellation forwarded through each source read.
+ * @param spool - offers a place for the events of a child that should not be held; omitted to hold every child.
  * @returns compact facts and child-local failures; complete child event arrays are released after extraction.
  */
 export async function prepareCatalogFacts(
@@ -33,6 +35,7 @@ export async function prepareCatalogFacts(
   sources: readonly { readonly header: SessionHeader; readonly path: string }[],
   compression: JsonlCompression,
   signal: AbortSignal,
+  spool?: (path: string, signal: AbortSignal) => Promise<{ readonly events: SessionEvent[]; readonly pace: Pace } | undefined>,
 ): Promise<PreparedCatalogFacts> {
   const facts: SessionFormatJsonObject[] = []
   const failures: { path: string; error: unknown }[] = []
@@ -49,11 +52,13 @@ export async function prepareCatalogFacts(
       descriptorCount: 0, descriptor: null, sourcePath: source.path }
     let restored: Awaited<ReturnType<typeof readDecodedJsonlSource>>
     try {
+      const pages = await spool?.(source.path, signal)
       restored = await readDecodedJsonlSource(source.path, version, compression, {
         createRestore: header => (version <= 3 ? historicalSessionFormatCatalog : sessionFormatCatalog).createRestore(header, {
           recovery: 'recoverable', validation: 'current',
+          ...pages === undefined ? {} : { collect: pages.events as object as SessionFormatEvent[] },
         }),
-      }, signal)
+      }, signal, pages?.pace)
     } catch (error: unknown) {
       signal.throwIfAborted()
       failures.push({ path: source.path, error })

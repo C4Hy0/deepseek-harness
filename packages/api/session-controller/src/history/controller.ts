@@ -179,9 +179,6 @@ export class HistoryController {
       if (code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
         throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId })
       }
-      if (code === 'SESSION_QUERY_LOG_TOO_LARGE') {
-        throw new RemoteError('session/log-too-large', (error as Error).message, { sessionId }, { cause: error })
-      }
       if (code === 'SESSION_QUERY_ABORTED') {
         // Keep the query's own message: cancellation detail was visible before this mapping.
         throw new RemoteError('gateway/cancelled',

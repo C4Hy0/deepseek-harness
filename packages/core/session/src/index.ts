@@ -22,6 +22,10 @@ export { SessionForkError } from './fork-error.ts'
 export type { SessionForkErrorCode } from './fork-error.ts'
 export * from './types.ts'
 export type { SessionHistoryReduction, SessionLogReduction } from './reduction.ts'
+export {
+  createPagedEvents, eventsOfTypes, isPagedEvents, openTurnEvents, replaceEventPrefix, storedEventCount, storedSurface,
+} from './paged-events.ts'
+export type { SessionEventPages, SessionEventSink, SessionSurfaceCheckpoint } from './paged-events.ts'
 export type { Session } from './session.ts'
 export type { SessionStore } from './store.ts'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'

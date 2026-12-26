@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { buildSessionHeader, type Session as SessionInterface, type SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, type Session as SessionInterface, type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionData } from '@deepseek-ai/dsh-session-data'
 import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -29,17 +29,18 @@ async function dataFor(ctx: Context, value: string): Promise<SessionData> {
 }
 
 describe('SessionStore.prepare', () => {
-  it('shares its accepted log with the data, so a substituted event is the one the surface derives from', async () => {
+  it('lets the data replace its events, so that the surface derives from the new ones', async () => {
     const ctx = await storeContext()
-    const session = ctx.sessions.prepare(await dataFor(ctx, 'substituted'), { mode: 'create' })
+    const session = ctx.sessions.prepare(await dataFor(ctx, 'replaced'), { mode: 'create' })
     const detach = ctx.sessions.enter(session)
     ctx.sessions.announce(session)
     const event = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'original' }], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
     let reads = 0
-    const substitute = Object.freeze({ ...event, get data() { reads += 1; return event.data } })
-    session.readonlyView().substituteEvents?.([substitute], undefined)
+    const replacement = Object.freeze({ ...event, get data() { reads += 1; return event.data } })
+    const before = await session.readEvents(SessionLogOffset(0), SessionLogOffset(event.seq))
+    session.readonlyView().replaceHistory?.([...before, replacement], undefined)
 
     expect(session.deriveMessages()).toEqual([event.data])
     expect(reads).toBeGreaterThan(0)

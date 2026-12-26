@@ -3,7 +3,7 @@
  * subagents. Runs with the plugin are compared with the same runs without it.
  */
 import { randomBytes } from 'node:crypto'
-import { appendFile, cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { appendFile, cp, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,9 +14,9 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { isPagedEvents, SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import type { SessionLogReducer } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionLogMemory } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
@@ -27,23 +27,50 @@ import { startTestActivation } from '../../../subagent/subagent/tests/local-acti
 import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import * as SparseSession from '../src/index.ts'
 
-/** Drops the last events of every reduced log while set, so that it replays to another surface. */
-const fault = vi.hoisted(() => ({ dropped: 0 }))
+/** While `drops`, reduced messages lose their place in the context, so that a reduced log replays to another surface. */
+const fault = vi.hoisted(() => ({ drops: false }))
 vi.mock('../src/reduce.ts', async (original) => {
   const reduce = await original<typeof import('../src/reduce.ts')>()
   return {
     ...reduce,
-    reduceEvents: (...args: Parameters<typeof reduce.reduceEvents>) => {
-      const events = reduce.reduceEvents(...args)
-      return events.slice(0, events.length - fault.dropped)
+    reduceEvent: (...args: Parameters<typeof reduce.reduceEvent>) => {
+      const event = reduce.reduceEvent(...args)
+      const { surfaceOp: _place, ...rest } = event
+      return fault.drops && event.type === 'user/message' ? Object.freeze(rest) as SessionEvent : event
     },
   }
 })
 
+/** Replaces the measured memory while set. */
+const memory = vi.hoisted(() => ({ available: undefined as number | undefined, limits: undefined as SessionLogMemory | undefined }))
+vi.mock('../src/memory.ts', async (original) => {
+  const actual = await original<typeof import('../src/memory.ts')>()
+  return {
+    ...actual,
+    MemoryBudget: class extends actual.MemoryBudget {
+      override limits(): SessionLogMemory { return memory.limits ?? super.limits() }
+      override get hasRoom(): boolean { return memory.available === undefined ? super.hasRoom : memory.available > 0 }
+    },
+  }
+})
+/** Replaces the free disk space while set. */
+const disk = vi.hoisted(() => ({ free: undefined as number | undefined }))
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>()
+  const statfs = async (path: string) => disk.free === undefined ? actual.statfs(path) : { bavail: disk.free, bsize: 1 }
+  return { ...actual, statfs, default: { ...actual, statfs } }
+})
+
+/** Limits under which nothing but pages is used. */
+const PAGED: SessionLogMemory = { decodeBytes: 1000, inlineBytes: 0, cacheBytes: 100_000 }
+
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   vi.restoreAllMocks()
-  fault.dropped = 0
+  fault.drops = false
+  memory.available = undefined
+  disk.free = undefined
+  memory.limits = undefined
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
@@ -88,8 +115,8 @@ async function boot(root: string, options: { sparse?: boolean; adapter?: MockAda
   return { ctx, adapter, engine, plugin }
 }
 
-function mountSparse(ctx: Context, root: string, maxDecodedLogBytes = 64 * 1024 * 1024) {
-  return ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0, completeLogReuseMs: 20, maxDecodedLogBytes })
+function mountSparse(ctx: Context, root: string) {
+  return ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0 })
 }
 
 async function prompt(agent: Agent, text: string): Promise<void> {
@@ -228,7 +255,7 @@ describe('a stored Session', () => {
     await prompt(agent, 'third')
     await reduced(agent.session)
     const start = historyStart(agent.session)
-    await vi.waitFor(async () => { expect(await readdir(join(root, 'copies'))).toHaveLength(1) })
+    await copied(root, 1)
     await prompt(agent, 'after the copy')
     const nodes = agent.session.surface.nodes
     await dispose()
@@ -237,10 +264,8 @@ describe('a stored Session', () => {
     const before = await storedLogs(root)
 
     const { ctx } = await boot(root, { compression, adapter: new MockAdapter([textResponse('resumed')]) })
-    const encode = vi.spyOn(SparseSessionReducer(ctx), 'reduce')
     const warnings = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
     const opened = await ctx.sessionData.open(SessionId('copied'), { mode: 'read' })
-    expect(encode).not.toHaveBeenCalled()
     expect(warnings).not.toHaveBeenCalled()
     expect(opened.reduction?.historyStart).toBe(start)
     expect(JSON.stringify(await opened.readEvents())).toContain('after the copy')
@@ -264,7 +289,7 @@ describe('a stored Session', () => {
     const states = await Promise.all([false, true].map(async (sparse) => {
       const { ctx } = await boot(root, { sparse })
       const data = await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
-      expect(data.reduction !== undefined).toBe(sparse)
+      expect((data.reduction?.historyStart ?? 0) > 0).toBe(sparse)
       return data.getStates().states
     }))
     expect(Object.keys(states[0] ?? {}).length).toBeGreaterThan(8)
@@ -287,7 +312,7 @@ describe('a stored Session', () => {
   ])('decodes the complete log and replaces the copy when it is %s', async (_case, damage) => {
     const root = await temporaryRoot()
     await (await converse(root, true)).ctx.fiber.dispose()
-    const [name] = await readdir(join(root, 'copies'))
+    const [name] = await copyNames(root)
     if (name === undefined) throw new Error('the live Session saved a copy')
     const copy = join(root, 'copies', name)
     await damage(copy)
@@ -298,7 +323,7 @@ describe('a stored Session', () => {
     const opened = await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
     expect(opened.reduction?.historyStart).toBeGreaterThan(0)
     expect(JSON.stringify(await opened.readEvents())).not.toContain(SECRET)
-    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('the saved reduced log is not used'))
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('is not used, and a new one will be made'))
     await vi.waitFor(async () => { expect(await readFile(copy).catch(() => damaged)).not.toEqual(damaged) })
   })
 
@@ -400,7 +425,7 @@ describe('switching the plugin', () => {
   it('off, or closing a Session, cancels a reduction that has not started', async () => {
     const root = await temporaryRoot()
     const host = await boot(root, { sparse: false, adapter: script() })
-    const plugin = await host.ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000, completeLogReuseMs: 0, maxDecodedLogBytes: 64 * 1024 * 1024 })
+    const plugin = await host.ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000 })
     const { agent, dispose } = await compacted(host, 'cancelled')
     await dispose()
     await plugin.dispose()
@@ -408,117 +433,251 @@ describe('switching the plugin', () => {
   })
 })
 
-describe('a stored Session above the memory limit', () => {
-  /** Bytes between the reduced and the complete text of the conversation. */
-  const LIMIT = 24_000
-
-  async function openedWith(root: string, limit: number) {
-    const { ctx } = await boot(root, { sparse: false })
-    const plugin = await mountSparse(ctx, root, limit)
-    const data = await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
-    return { ctx, plugin, data }
-  }
-
-  /** The conversation with enough older text to exceed the limit, stored by a Host without the plugin. */
-  async function largeConversation(root: string): Promise<void> {
-    const host = await boot(root, { sparse: false, adapter: script() })
-    const { agent } = await host.ctx.agents.create({ sessionId: SessionId('conversation'), agentOptions })
+describe('a stored Session that should not be held in memory', () => {
+  /** Conversations as an older Host stored them: one compacted, one never. */
+  async function largeConversations(root: string): Promise<void> {
+    const adapter = new MockAdapter([
+      toolCallResponse('call-1', 'look', { at: `${SECRET} place` }), textResponse(`${SECRET} answer`), textResponse('two'), textResponse('three'),
+      toolCallResponse('call-2', 'look', { at: 'whole' }), textResponse('one'),
+    ])
+    const host = await boot(root, { sparse: false, adapter })
+    const { agent } = await host.ctx.agents.create({ sessionId: SessionId('compacted'), agentOptions })
     await prompt(agent, `${SECRET} question ${randomBytes(30_000).toString('base64')}`)
     await prompt(agent, `second ${'older history '.repeat(60)}`)
     expect(await host.engine.compactNow(agent, new AbortController().signal)).not.toBeNull()
     await prompt(agent, 'third')
+    const whole = await host.ctx.agents.create({ sessionId: SessionId('whole'), agentOptions })
+    await prompt(whole.agent, `kept question ${randomBytes(30_000).toString('base64')}`)
     await host.ctx.fiber.dispose()
   }
 
-  it('opens reduced to the same events and states as one below it, and later from the saved copy', async () => {
+  it.each(['compacted', 'whole'])('opens to the same events, states, and search results as one in memory, and again from its copy (%s)', async (id) => {
     const root = await temporaryRoot()
-    await largeConversation(root)
+    await largeConversations(root)
     const stored = await storedLogs(root)
-    const small = await openedWith(root, 64 * 1024 * 1024)
-    const [events, states] = [await small.data.readEvents(), small.data.getStates()]
-    await small.plugin.dispose()
-    await small.ctx.fiber.dispose()
-
-    const large = await openedWith(root, LIMIT)
-    expect(large.data.reduction?.historyStart).toBe(small.data.reduction?.historyStart ?? events.length)
-    expect(await large.data.readEvents()).toEqual(events)
-    expect(large.data.getStates()).toEqual(states)
-    // The checkpoint, which quotes recent messages, comes after the history start.
-    expect(JSON.stringify(events.slice(0, small.data.reduction?.historyStart))).not.toContain(SECRET)
-    await vi.waitFor(async () => { expect(await readdir(join(root, 'copies'))).toHaveLength(1) })
-    await large.ctx.fiber.dispose()
-
-    const again = await boot(root, { sparse: false })
-    await mountSparse(again.ctx, root, LIMIT)
-    const streamed = vi.spyOn(SparseSessionReducer(again.ctx), 'reduceStreamed')
-    expect(await (await again.ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).readEvents()).toEqual(events)
-    expect(streamed).not.toHaveBeenCalled()
+    const view = async (limits: SessionLogMemory | undefined) => {
+      memory.limits = limits
+      const { ctx } = await boot(root)
+      const data = await ctx.sessionData.open(SessionId(id), { mode: 'read' })
+      const events = await data.readEvents()
+      const results = {
+        isPaged: isPagedEvents(events), start: data.reduction?.historyStart ?? 0, events: [...events], states: data.getStates().states,
+        found: (await ctx.sessionQuery.searchSessions({ query: 'question' })).items.map(item => item.header.id).sort(),
+        read: (await ctx.sessionQuery.readSession(SessionId(id))).events.length,
+      }
+      await ctx.fiber.dispose()
+      await rm(join(root, 'search.sqlite'), { force: true })
+      return results
+    }
+    const { isPaged, ...held } = await view(undefined)
+    expect(isPaged).toBe(false)
+    expect(held.found).toEqual(['whole'])
+    expect(held.start > 0).toBe(id === 'compacted')
+    await rm(join(root, 'copies'), { recursive: true, force: true })
+    for (const _round of ['made on the way', 'present']) {
+      const { isPaged: isPagedNow, ...paged } = await view(PAGED)
+      expect(isPagedNow).toBe(true)
+      expect(paged).toEqual(held)
+    }
     expect(await storedLogs(root)).toEqual(stored)
   })
 
-  it('resumes an Agent that sends the same requests, saves a copy for the next resume, and stores a complete log', async () => {
-    const answers = () => new MockAdapter([textResponse('resumed')])
+  it.each(['compacted', 'whole'])('resumes an Agent that sends the same requests, measures the same tokens, and stores the same events (%s)', async (id) => {
     const roots = [await temporaryRoot(), await temporaryRoot()] as const
-    await largeConversation(roots[0])
+    await largeConversations(roots[0])
     await cp(join(roots[0], 'sessions'), join(roots[1], 'sessions'), { recursive: true })
-    const [plain, sparse] = [answers(), answers()]
-    for (const [root, adapter, limited] of [[roots[0], plain, false], [roots[1], sparse, true]] as const) {
-      const { ctx } = await boot(root, { sparse: false, adapter })
-      if (limited) await mountSparse(ctx, root, LIMIT)
-      const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })
-      expect(historyStart(agent.session) > 0).toBe(limited)
+    const runs = []
+    for (const [root, sparse] of [[roots[0], false], [roots[1], true]] as const) {
+      memory.limits = PAGED
+      const { ctx, adapter, engine } = await boot(root, {
+        sparse, adapter: new MockAdapter([textResponse('resumed'), textResponse('and on'), textResponse('after')]),
+      })
+      const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId(id), agentOptions })
+      expect(isPagedEvents(await agent.session.readEvents())).toBe(sparse)
+      const { totalTokens, nodes } = ctx.tokenMeter.measure(agent.session)
       await prompt(agent, 'continue')
-      if (limited) {
-        const copies = SparseSessionReducer(ctx)
-        await vi.waitFor(async () => { expect(await copies.load(agent.id, 'write')).toBeDefined() })
-      }
+      expect(await engine.compactNow(agent, new AbortController().signal)).not.toBeNull()
+      await prompt(agent, 'go on')
+      if (sparse) await vi.waitFor(() => { expect(historyStart(agent.session)).toBeGreaterThan(0) })
+      await prompt(agent, 'last')
+      runs.push({ totalTokens, nodes, requests: requests(adapter), surface: agent.session.surface.nodes })
       await ctx.sessions.flush(agent.session)
       await ctx.fiber.dispose()
     }
-    expect(requests(sparse)).toEqual(requests(plain))
-    const [expected, stored] = [await storedEvents(roots[0], 'conversation'), await storedEvents(roots[1], 'conversation')]
+    expect(runs[1]).toEqual(runs[0])
+    const [expected, stored] = [await storedEvents(roots[0], id), await storedEvents(roots[1], id)]
     expect(stored.map(event => event.type)).toEqual(expected.map(event => event.type))
-    expect(JSON.stringify(stored)).toContain(`${SECRET} question`)
+    expect(JSON.stringify(stored)).toContain('question')
   })
 
-  it('is refused while even its available history is too large, leaves everything as it was, and opens after either remedy', async () => {
+  it('moves the events of a live Session to its copy while memory is short', async () => {
     const root = await temporaryRoot()
-    await largeConversation(root)
-    const stored = await storedLogs(root)
-    const { ctx } = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('resumed')]) })
-    const refusing = await mountSparse(ctx, root, 500)
-    const refusal = { code: 'SESSION_LOG_TOO_LARGE', message: expect.stringContaining('raise maxDecodedLogBytes') as string }
-    await expect(ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).rejects.toMatchObject(refusal)
-    await expect(ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })).rejects.toMatchObject(refusal)
-    await expect(ctx.sessionQuery.readSession(SessionId('conversation'))).rejects.toMatchObject({
-      code: 'SESSION_QUERY_LOG_TOO_LARGE', message: expect.stringContaining('raise maxDecodedLogBytes') as string,
+    const { ctx, agent } = await converse(root, true, 'live', new MockAdapter([
+      toolCallResponse('call-1', 'look', { at: `${SECRET} place` }), textResponse('one'), textResponse('two'), textResponse('three'),
+      toolCallResponse('call-2', 'look', { at: 'short' }), textResponse('four'), textResponse('five'),
+    ]))
+    const { session } = agent
+    expect(isPagedEvents(await session.readEvents())).toBe(false)
+    const before = await session.readEvents(SessionLogOffset(historyStart(session)))
+    memory.available = 0
+    memory.limits = PAGED
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + 60_000)
+    await prompt(agent, 'while memory is short')
+    await vi.waitFor(async () => { expect(isPagedEvents(await session.readEvents())).toBe(true) })
+    const after = await session.readEvents(SessionLogOffset(historyStart(session)))
+    expect(after.slice(0, before.length)).toEqual(before)
+    await prompt(agent, 'still working')
+    expect(session.deriveMessages().at(-1)).toMatchObject({ content: [{ type: 'text', text: 'five' }] })
+    await ctx.sessions.flush(session)
+    await ctx.fiber.dispose()
+    expect((await storedEvents(root, 'live')).slice(historyStart(session)).slice(0, before.length)).toEqual(before)
+  })
+})
+
+describe('background preparation', () => {
+  /** Stored Sessions with these ids, each with one Turn, made by a Host without the plugin. */
+  async function stored(root: string, ids: readonly string[]): Promise<void> {
+    const { ctx } = await boot(root, { sparse: false, adapter: new MockAdapter(ids.map(id => textResponse(`answer ${id}`))) })
+    for (const id of ids) await prompt((await ctx.agents.create({ sessionId: SessionId(id), agentOptions })).agent, `prompt ${id}`)
+    await ctx.fiber.dispose()
+  }
+
+  /** Stands for the workspace registry, which owns the archive. */
+  async function mountArchive(ctx: Context, archivedSessionIds: SessionId[]) {
+    await ctx.plugin(class extends Service {
+      constructor(inner: Context) { super(inner, 'workspaceRegistry') }
+      get archivedSessionIds(): readonly SessionId[] { return archivedSessionIds }
     })
-    // One Session that does not open must not disable search in the others.
-    const other = (await ctx.agents.create({ sessionId: SessionId('other'), agentOptions })).agent
-    other.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'findable' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
-    expect((await ctx.sessionQuery.searchSessions({ query: 'findable' })).items).toHaveLength(1)
-    expect([ctx.sessions.get(SessionId('conversation')), ctx.agents.get(SessionId('conversation'))]).toEqual([undefined, undefined])
-    const files = await storedLogs(root)
-    for (const [name, content] of Object.entries(stored)) expect(files[name]).toBe(content)
-    expect(await readdir(join(root, 'copies')).catch(() => [])).toEqual([])
+  }
 
-    await refusing.dispose()
-    const raised = await mountSparse(ctx, root, LIMIT)
-    expect((await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })).reduction).toBeDefined()
-    expect((await ctx.sessionQuery.searchSessions({ query: 'third' })).items).toHaveLength(1)
-    await raised.dispose()
-    const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId('conversation'), agentOptions })
-    expect(JSON.stringify(await agent.session.readEvents())).toContain(`${SECRET} question`)
-    await prompt(agent, 'continue')
+  it('makes copies of stored Sessions but not of archived ones, says so, and opens use them', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['one', 'two', 'archived'])
+    const before = await storedLogs(root)
+    const { ctx } = await boot(root, { sparse: false })
+    const archived = [SessionId('archived')]
+    await mountArchive(ctx, archived)
+    const messages: string[] = []
+    vi.spyOn(ctx.logger, 'info').mockImplementation((message: string) => { messages.push(message) })
+    const plugin = await mountSparse(ctx, root)
+    await copied(root, 2)
+    await vi.waitFor(() => {
+      expect(messages).toEqual([
+        expect.stringContaining('preparing 2 stored sessions'), expect.stringMatching(/2 sessions prepared in [\d.]+ s, 0 were ready, 0 failed/u),
+      ])
+    })
+    const prepared = await copyTimes(root)
+    for (const id of ['one', 'two']) {
+      expect(JSON.stringify(await (await ctx.sessionData.open(SessionId(id), { mode: 'read' })).readEvents())).toContain(`answer ${id}`)
+    }
+    expect(await copyTimes(root)).toEqual(prepared)
+    expect(await storedLogs(root)).toEqual(before)
+
+    // A Session that leaves the archive is prepared then.
+    await ctx.parallel('workspace/session-unarchiving', { sessionId: SessionId('archived') })
+    archived.pop()
+    await copied(root, 3)
+    await plugin.dispose()
+    expect(await readdir(join(root, 'copies'))).toEqual([])
+    await mountSparse(ctx, root)
+    await copied(root, 3)
   })
 
-  it('is refused when it was never compacted, because its whole history is in use', async () => {
+  it('finds present copies sufficient, and replaces those of another release', async () => {
     const root = await temporaryRoot()
-    const host = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('one')]) })
-    const agent = (await host.ctx.agents.create({ sessionId: SessionId('conversation'), agentOptions })).agent
-    await prompt(agent, randomBytes(30_000).toString('base64'))
-    await host.ctx.fiber.dispose()
-    await expect(openedWith(root, LIMIT)).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
+    await stored(root, ['one', 'two'])
+    await (await bootPrepared(root, 2)).fiber.dispose()
+    const [first = '', second = ''] = await copyNames(root)
+    const [times] = [await copyTimes(root)]
+    await writeFile(join(root, 'copies', first), await readFile(join(root, 'copies', second)))
+    const ctx = await bootPrepared(root, 2)
+    await vi.waitFor(async () => {
+      expect((await readFile(join(root, 'copies', first))).equals(await readFile(join(root, 'copies', second)))).toBe(false)
+    })
+    expect((await copyTimes(root))[second]).toBe(times[second])
+    await ctx.fiber.dispose()
+  })
+
+  async function bootPrepared(root: string, count: number): Promise<Context> {
+    const { ctx } = await boot(root)
+    await copied(root, count)
+    return ctx
+  }
+
+  it('goes on after a Session it cannot read, and reports it once', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['one', 'broken', 'two'])
+    const log = Object.keys(await storedLogs(root)).find(name => name.includes('broken')) ?? ''
+    const bytes = await readFile(join(root, log))
+    await writeFile(join(root, log), bytes.fill(0xFF, bytes.length - 200, bytes.length - 100))
+    const { ctx } = await boot(root, { sparse: false })
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    await mountSparse(ctx, root)
+    await copied(root, 2)
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalledWith(expect.stringContaining('session "broken" was not prepared')) })
+    expect(warn).toHaveBeenCalledOnce()
+  })
+
+  it('stops before it takes the disk space that Session logs need, while an open still makes the copy it needs', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['one', 'two'])
+    disk.free = 1024 ** 3
+    const { ctx } = await boot(root, { sparse: false })
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    await mountSparse(ctx, root)
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('disk space is short')) })
+    expect(await copyNames(root)).toEqual([])
+    memory.limits = PAGED
+    expect(isPagedEvents(await (await ctx.sessionData.open(SessionId('one'), { mode: 'read' })).readEvents())).toBe(true)
+    expect(await copyNames(root)).toHaveLength(1)
+  })
+
+  it('makes no second copy of a live Session whose context only grows', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['growing'])
+    const { ctx } = await boot(root, { adapter: new MockAdapter([textResponse('a'), textResponse('b')]) })
+    await copied(root, 1)
+    const { agent } = await ctx.agents.resume({ resumeSessionId: SessionId('growing'), agentOptions })
+    await prompt(agent, 'first')
+    await prompt(agent, 'second')
+    const times = await copyTimes(root)
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    expect(await copyTimes(root)).toEqual(times)
+  })
+
+  it('waits while memory is short, and ends with the plugin', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['one'])
+    memory.available = 0
+    const { ctx, plugin } = await boot(root)
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    expect(await copyNames(root)).toEqual([])
+    // Whoever opens the Session does not wait.
+    expect((await ctx.sessionData.open(SessionId('one'), { mode: 'read' })).seq).toBeGreaterThan(0)
+    await plugin?.dispose()
+    expect(JSON.stringify(await (await ctx.sessionData.open(SessionId('one'), { mode: 'read' })).readEvents())).toContain('answer one')
+  })
+
+  it('warns when stored Sessions cannot be listed', async () => {
+    const { ctx } = await boot(await temporaryRoot(), { sparse: false })
+    vi.spyOn(ctx.sessionPersistence.constructor.prototype as { list(): Promise<never> }, 'list').mockRejectedValue(new Error('disk error'))
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    await mountSparse(ctx, await temporaryRoot())
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('not prepared in the background')) })
+  })
+
+  it('leaves a Session that was closed ready to open', async () => {
+    const root = await temporaryRoot()
+    const { ctx } = await boot(root, { adapter: new MockAdapter([textResponse('answer')]) })
+    const closed = await ctx.agents.create({ sessionId: SessionId('closed'), agentOptions })
+    await prompt(closed.agent, `long prompt ${randomBytes(200_000).toString('base64')}`)
+    await closed.dispose()
+    await copied(root, 1)
+    memory.limits = PAGED
+    const opened = await ctx.sessionData.open(SessionId('closed'), { mode: 'read' })
+    expect(isPagedEvents(await opened.readEvents())).toBe(true)
+    expect(JSON.stringify(await opened.readEvents())).toContain('answer')
   })
 })
 
@@ -534,7 +693,7 @@ describe('a directory that cannot hold copies', () => {
     const { agent } = await compacted(host, 'uncopied')
     await prompt(agent, 'third')
     await reduced(agent.session)
-    await vi.waitFor(() => { expect(warnings.some(warning => warning.includes('so it opens slower'))).toBe(true) })
+    await vi.waitFor(() => { expect(warnings.some(warning => warning.includes('go to the temporary directory'))).toBe(true) })
     const opened = await ctx.sessionData.open(agent.id, { mode: 'read' })
     expect(opened.reduction?.historyStart).toBe(historyStart(agent.session))
   })
@@ -543,7 +702,7 @@ describe('a directory that cannot hold copies', () => {
 describe('a reduction that cannot be trusted or stored', () => {
   it('leaves live and stored Sessions complete when the reduced log replays to another surface', async () => {
     const root = await temporaryRoot()
-    fault.dropped = 12
+    fault.drops = true
     const host = await boot(root, { adapter: script() })
     const { ctx } = host
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
@@ -552,7 +711,7 @@ describe('a reduction that cannot be trusted or stored', () => {
     await vi.waitFor(() => { expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeps its complete history')) })
     expect(historyStart(agent.session)).toBe(0)
     const opened = await ctx.sessionData.open(agent.id, { mode: 'read' })
-    expect(opened.reduction).toBeUndefined()
+    expect(opened.reduction?.historyStart ?? 0).toBe(0)
     expect(JSON.stringify(await opened.readEvents())).toContain(SECRET)
   })
 
@@ -571,17 +730,6 @@ describe('a reduction that cannot be trusted or stored', () => {
     await vi.waitFor(() => { expect(warn).toHaveBeenCalledWith(expect.stringContaining('until its next compaction: Error: disk full')) })
     expect(historyStart(agent.session)).toBe(0)
   })
-
-  it('drops the complete decoded log some time after a reader received the reduced one', async () => {
-    const root = await temporaryRoot()
-    await (await converse(root, false)).ctx.fiber.dispose()
-    const { ctx } = await boot(root, { sparse: false })
-    await ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0, completeLogReuseMs: 500, maxDecodedLogBytes: 64 * 1024 * 1024 })
-    const release = vi.spyOn(ctx.sessionPersistence, 'releaseDecodedLog')
-    await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
-    expect(release).not.toHaveBeenCalled()
-    await vi.waitFor(() => { expect(release).toHaveBeenCalledExactlyOnceWith('conversation') })
-  })
 })
 
 describe('a persistence backend without reduction', () => {
@@ -595,13 +743,21 @@ describe('a persistence backend without reduction', () => {
     }
     await ctx.plugin(PlainPersistence)
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    await ctx.plugin(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0, completeLogReuseMs: 0, maxDecodedLogBytes: 64 * 1024 * 1024 })
+    await ctx.plugin(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0 })
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('cannot leave out older history'))
   })
 })
 
-/** The reducer the plugin registered with the backend of `ctx`. */
-function SparseSessionReducer(ctx: Context): SessionLogReducer {
-  const backend = ctx.sessionPersistence as object as { reducedLogs: { reducer: SessionLogReducer } }
-  return backend.reducedLogs.reducer
+async function copyNames(root: string): Promise<string[]> {
+  return (await readdir(join(root, 'copies')).catch(() => [])).filter(name => name.endsWith('.pages')).sort()
+}
+
+async function copyTimes(root: string): Promise<Record<string, number>> {
+  return Object.fromEntries(await Promise.all((await copyNames(root)).map(async name =>
+    [name, (await stat(join(root, 'copies', name))).mtimeMs] as const)))
+}
+
+/** Wait until `count` Sessions have a copy. */
+async function copied(root: string, count: number): Promise<void> {
+  await vi.waitFor(async () => { expect(await copyNames(root)).toHaveLength(count) }, { timeout: 5000 })
 }

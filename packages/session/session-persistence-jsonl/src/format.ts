@@ -23,7 +23,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import { parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
+import type { SessionFormatDecodedPrefix, SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { assertV4RowAdmission, assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import {
@@ -349,7 +349,9 @@ function refuseForeignFormatVersion(parsed: object): void {
 }
 
 /** Parse one complete header record supplied independently from event rows. */
-function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
+function parseHeaderRecord(
+  record: Buffer, into?: { readonly events: SessionEvent[]; readonly prefix?: SessionFormatDecodedPrefix },
+): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
   if (record.length === 0 || record.at(-1) !== 0x0A || record.indexOf(0x0A) !== record.length - 1) {
     throw new Error('empty or header-less session log')
   }
@@ -372,6 +374,8 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
     restore = sessionFormatCatalog.createRestore(parsed, {
       recovery: 'strict',
       validation: 'transformed',
+      ...into === undefined ? {} : { collect: into.events as object as SessionFormatEvent[] },
+      ...into?.prefix === undefined ? {} : { prefix: into.prefix },
     })
   } catch {
     /* v8 ignore next -- isHeaderLine matches the current codec; this preserves classification if it tightens. */
@@ -401,14 +405,19 @@ export class SessionLogScanner {
   /**
    * Create an event scanner from exactly one newline-terminated header record.
    * @param headerRecord - the complete first JSONL record, including its newline.
+   * @param recovery - whether rows after a damaged one end the log or fail it.
+   * @param into - array that receives the events, and what it already holds. {@link finish} then leaves the
+   *   relationships between events to the caller.
    */
   constructor(
     headerRecord: Buffer,
     private readonly recovery: SessionFormatRecovery = 'recoverable',
+    private readonly into?: { readonly events: SessionEvent[]; readonly prefix?: SessionFormatDecodedPrefix },
   ) {
-    const parsed = parseHeaderRecord(headerRecord)
+    const parsed = parseHeaderRecord(headerRecord, into)
     this.meta = parsed.meta
     this.restore = parsed.restore
+    this.eventCount = into?.prefix?.eventCount ?? 0
     this.inputBytes = headerRecord.length
     this.committedBytes = headerRecord.length
   }
@@ -468,7 +477,7 @@ export class SessionLogScanner {
   finish(): SessionLogScan {
     this.finished = true
     const artifact = this.restore.finish()
-    assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES)
+    if (this.into === undefined) assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES)
     return {
       meta: this.meta,
       inheritedEventCount: SessionLogOffset(artifact.inheritedEventCount),

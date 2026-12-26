@@ -1,5 +1,5 @@
 ---
-description: "Reduce the memory long Sessions use and open them faster: while the bundle is on, only the history an Agent's context uses is available, and stored Session logs stay complete."
+description: "Open Sessions of any size quickly and with little memory: while the bundle is on, stored Sessions are prepared in the background, only the history an Agent's context uses is available, and stored Session logs stay complete."
 kind: "package-bundle"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Reduce the memory long conversations use, and open them faster. While this optional bundle is on, a Session or subagent whose context was compacted offers only the history its Agent still uses: older messages leave memory and no longer appear in the Web UI, search, or export. Stored Session logs stay complete and unchanged, model requests stay the same, and switching the bundle off brings the complete history back without a restart.
+Reduce the memory long conversations use, and open them faster. This optional bundle prepares stored Sessions in the background, so that they open quickly, and reads Sessions that are too large for memory page by page. A Session or subagent whose context was compacted offers only the history its Agent still uses: older messages leave memory and no longer appear in the Web UI, search, or export. Stored Session logs stay complete and unchanged, model requests stay the same, and switching the bundle off brings the complete history back without a restart.
 
 ## Table of Contents
 
@@ -34,7 +34,7 @@ The bundle inserts one Host row, which an explicit composition can also mount:
     directory: !!js dshHomePath('cache', 'sparse-session')
 ```
 
-The plugin injects `sessionData`, `sessionPersistence`, and `sessions`. It needs a persistence backend that supports [log reduction](../../session/session-persistence/README.md#reduce-logs), which the shipped JSONL backend does. With another backend it logs one warning and every Session stays complete.
+The plugin injects `sessionData`, `sessionPersistence`, and `sessions`, and reads the archive of `workspaceRegistry` when that service is mounted. It needs a persistence backend that supports [log reduction](../../session/session-persistence/README.md#reduce-logs), which the shipped JSONL backend does. With another backend it logs one warning and every Session stays complete.
 
 ### Configuration
 
@@ -42,10 +42,10 @@ A profile patch replaces the row's whole `config`, so keep `directory` when you 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `directory` | required | Directory of the reduced copies that speed up opening. |
+| `directory` | required | Directory of the copies that Sessions are opened from. |
 | `delayMs` | `2000` | Milliseconds between a compaction or a restored Session and the release of older history. |
-| `completeLogReuseMs` | `15000` | Milliseconds a complete log decoded for a reader stays in memory, so that an Agent started from it decodes it only once. |
-| `maxDecodedLogBytes` | `134217728` (128 MiB) | Most bytes of decoded log text that opening one stored Session holds in memory. See [Memory limit for opening](#memory-limit). |
+
+How much log text is held in memory is not configurable, because it follows the memory that is free at the moment; see [Opening and memory](#memory).
 
 <a id="what-is-available"></a>
 
@@ -63,22 +63,37 @@ History starts after the last message that left the Agent's context, normally th
 
 Projections and other registered states, such as titles, token usage, todo lists, and subagent catalogs, keep the values of the complete log. Forks and forked subagents receive the complete stored history, and the child releases it again.
 
-<a id="memory-limit"></a>
+<a id="memory"></a>
 
-### Memory limit for opening
+### Opening and memory
 
-A stored log is compressed, so a file of moderate size can decode to gigabytes. `maxDecodedLogBytes` limits the decoded text held at once while a Session opens:
+A stored log is compressed, so a file of moderate size can hold gigabytes of text. No Session is refused for its size. How it opens depends on its log:
 
 | Log | What happens |
 |---|---|
-| A saved copy exists | Only the copy and what was appended since are decoded. |
-| No copy, and the log fits the limit | The complete log is decoded once and then reduced. |
-| No copy, and the log exceeds the limit | The log is read twice, one row at a time, to find the history start and to write the reduced copy; the Session then opens from the copy. The complete log is never in memory. |
-| The available history alone exceeds the limit | The Session does not open. This concerns Sessions that were never compacted, those with extremely many events, and logs of an older Session format, which have to be converted as a whole. |
+| A copy exists | The Session opens from the copy. Events stored after the copy was made are read from the log. |
+| No copy, small log | The log is decoded in memory. The copy is made afterwards. |
+| No copy, large log | The log passes through memory in slices while its events are checked and written to the copy; then the Session opens from the copy. |
 
-A Session that does not open reports `SESSION_LOG_TOO_LARGE`, in the Web UI as `session/log-too-large`, with a message that names both remedies: raise `maxDecodedLogBytes`, or switch the bundle off. Nothing is written or kept for it, other Sessions and search in them are not affected, and it opens normally after either remedy. Logs without a saved copy open one after the other, so that several of them do not add up.
+The events of a small copy are held in memory as usual. Those of a large one stay on disk in compressed pages of about 64 KiB of text: memory holds two bytes per event and a limited number of pages, and an event is read when something uses it. Sessions that were never compacted, that have millions of events, or whose log has an older format open this way too. A log of an older format keeps its complete history until the Session is resumed, which converts it.
 
-The limit counts log text, not process memory. In the measurements below the process peaked at up to 550 MB above idle with the default. A log that fills the limit with small events needs more; plan for about six times the limit.
+Limits follow the memory that is free: the smaller of what the system or container has left for the process and what the JavaScript heap may still grow by, measured at most every 250 ms.
+
+| Limit | Share of free memory | At least | At most |
+|---|---|---|---|
+| Log text decoded at once | 1/32 | 2 MiB | 64 MiB |
+| Text of a copy whose events are all held | 1/256 | 1 MiB | 8 MiB |
+| Pages kept for the next read, for all Sessions | 1/64 | 4 MiB | 48 MiB |
+
+Decoded events take about three to four times their text. A single event always has to fit into memory. When less than 256 MiB is free, live Sessions move their events to their copies as well.
+
+<a id="background"></a>
+
+### Preparation in the background
+
+After it is switched on, and at each start, the bundle makes copies of all stored Sessions, newest first, except those in the [archive](../../workspace/workspace/README.md). It also prepares a Session that leaves the archive, and one that was closed after more than a little was stored. A copy that already fits its log is kept.
+
+One Session is prepared at a time, in periods of about 8 ms with rests in between, so that the Host stays responsive. Preparation takes no write ownership and reads what is stored at the moment, so a Session that an Agent or another process is writing is neither blocked nor changed. If a user opens a Session that is being prepared, the rests end and the open uses the result. Preparation waits while less than 256 MiB of memory is free, and stops with a warning before it would leave less than 2 GiB of disk space. A Session that cannot be read is tried twice, reported in the log, and skipped. The Host log states how many Sessions were prepared.
 
 ### Switching the bundle
 
@@ -86,29 +101,36 @@ Switching on covers live and stored Sessions at once. Switching off reads the co
 
 ### Measured effect
 
-Measured on a 2-core Linux machine with Node.js 26 and a synthetic log of 59,963 events (124 MiB as text, 36.6 MiB compressed) whose latest compaction left 508 events, just below the default memory limit. Each value is the median of five runs for viewing and three for resuming; the memory values are those of viewing.
+Measured on a 2-core Linux machine with Node.js 26 and synthetic logs, opening the Session to view it and reading its projections and first page. Each value is the median of three runs; idle, the process takes about 115 MB.
 
-| | Bundle off | On, first open | On, later opens |
+| Session | Bundle off | Without a copy | Prepared |
 |---|---|---|---|
-| Open to view | 2.0 s | 3.7 s | 1.1 s |
-| Open to resume an Agent | 2.5 s | 2.5 s | 1.8 s |
-| Memory held afterwards | 132 MB | 17 MB | 17 MB |
-| Peak process memory | 343 MB | 448 MB | 206 MB |
+| 16 MiB of text, compacted, 7,623 events | 0.32 s, 176 MB | 0.43 s, 190 MB | 0.12 s, 137 MB |
+| 74 MiB, compacted, 35,571 events | 0.90 s, 272 MB | 5.1 s, 361 MB | 0.37 s, 181 MB |
+| 1,095 MiB, compacted, 528,492 events | 11.1 s, 1,766 MB | 60.2 s, 455 MB | 0.09 s, 152 MB |
+| 1,091 MiB, never compacted, 527,801 events | 11.1 s, 1,752 MB | 29.0 s, 299 MB | 0.13 s, 157 MB |
+| 1,050 MiB, format version 3, 124,800 events | 6.6 s, 2,057 MB | 22.1 s, 392 MB | 0.10 s, 134 MB |
+| 309 MiB, 4,006,000 events (one run) | 20.7 s, 1,220 MB | 43.6 s, 519 MB | 0.96 s, 418 MB |
 
-Logs above the default memory limit, on the same machine, opened to view. Each value is the median of three runs, except that the larger log was opened once with the bundle off.
+The memory values are peaks of the whole process.
 
-| | Bundle off | On, first open | On, later opens |
-|---|---|---|---|
-| 547 MiB of text, 264,246 events: time | 6.2 s | 23.5 s | 3.5 s |
-| Peak process memory | 958 MB | 415 MB | 319 MB |
-| 1,095 MiB of text, 528,492 events: time | 13.6 s | 39.1 s | 6.9 s |
-| Peak process memory | 1,719 MB | 656 MB | 460 MB |
+"Without a copy" is an open that nothing prepared; it leaves a copy behind. With the JavaScript heap limited to 256 MiB, each of these logs still opened, with a process peak of at most 391 MB, while the 1,091 MiB log ran out of memory with the bundle off.
 
-A Session benefits in proportion to the history before its latest compaction. A log of 7,623 events (16 MiB as text) opened in 0.41 s without the bundle and in 0.34 s with a saved copy.
+Resuming reads the messages in the context to count their tokens, so its time depends on the context and not on the log:
+
+| Session | Bundle off | Prepared |
+|---|---|---|
+| 74 MiB, compacted | 1.2 s, 273 MB | 0.80 s, 189 MB |
+| 1,095 MiB, compacted | 16.2 s, 1,745 MB | 1.3 s, 355 MB |
+| 1,091 MiB, all in the context | 69.9 s, 2,089 MB | 10.6 s, 482 MB |
+
+Preparing the two logs of about 1.1 GiB in the background took 157 s and 72 s with the event loop never blocked for longer than 90 ms.
 
 ### Failures
 
-A saved copy is used only after its checksum matches the stored bytes and the combined log passes the ordinary validation. A copy that does not match is deleted with a warning, and the complete log is decoded. When a copy cannot be written, the plugin logs a warning and later opens decode the complete log. A log whose reduced form would replay to another model context stays complete, with a warning.
+A copy is used only while the stored log is unchanged since it was made, or still starts with the same bytes, which a CRC-32 shows. Each page and the index carry checksums. A copy that is damaged or stands for another log is deleted with a warning and made again. If a page becomes unreadable while a Session uses it, reading one of its events fails with `SESSION_EVENT_PAGE_UNREADABLE`; the stored log is unaffected, and the Session works again after it is reopened.
+
+When the directory cannot be used, pages go to the temporary directory of the system, with a warning, and later opens have to read the log again. A log whose reduced form would replay to another model context stays complete, with a warning.
 
 -----
 
@@ -122,22 +144,26 @@ A saved copy is used only after its checksum matches the stored bytes and the co
 
 | File | Responsibility |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `Config`, the reducer registered with the backend, the reduction of live Sessions, and the restoration on unload |
+| [`src/index.ts`](src/index.ts) | `Config`, the registration with the backend, live Sessions, and the restoration on unload |
+| [`src/analysis.ts`](src/analysis.ts) | One pass over a log that finds the cut and folds the registered states |
 | [`src/reduce.ts`](src/reduce.ts) | Where history starts, and what older events keep |
-| [`src/saved-copies.ts`](src/saved-copies.ts) | The files of the reduced copies |
+| [`src/background.ts`](src/background.ts) | The preparation of stored Sessions |
+| [`src/memory.ts`](src/memory.ts) | The limits derived from free memory |
 | [`cordis.patch.yml`](cordis.patch.yml) | The optional bundle row |
 
 ### Reduced events
 
-A reduced log has the same number of events as the stored one. Message text, reasoning, tool arguments and results, streams, summaries, and long strings of message and tool events are removed; identifiers, types, surface operations, and references between events stay. The log therefore passes the same validation and folds to the same surface, which the plugin checks before it uses the result. The [design record](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.md) explains why events are emptied instead of dropped.
+A reduced log has the same number of events as the stored one. Message text, reasoning, tool arguments and results, streams, summaries, and long strings of message and tool events are removed; identifiers, types, surface operations, and references between events stay. The log therefore passes the same validation and folds to the same surface, which the backend checks before it uses the result. The [design record](../../../.agents/notes/implemented/architecture/2026-12-25-sparse-session-event-residency.md) explains why events are emptied instead of dropped.
 
 Older events keep their content in memory, though no history reader offers them, in two cases: messages still in the context, such as the system prompt, and messages the latest model answer was based on. The second group is released after the next answer, because token accounting compares the current context with them.
 
-### Saved copies
+### Copies
 
-`<directory>/<digest of the Session id>.reduced.zst` holds the reduced rows, the registered states at that moment, and the stored prefix they stand for: event count, byte length, and CRC-32. The backend reads the stored bytes, compares the checksum, and decodes only what was appended since. The directory has mode `0700` and each file `0600`. A copy taken from a stored log serves readers; only a copy taken from a live Session, whose Agent registered all of its states, also serves an Agent that resumes.
+The backend makes, checks, and opens the copies; see [its README](../../session/session-persistence-jsonl/README.md#copies) for the file. `<directory>/<digest of the Session id>.pages` holds the events in pages, the registered states, the surface, and the state of the log checks at that point, so that opening repeats none of that work. A log that grew is continued from its copy: only the new events are read from the log. The directory has mode `0700` and each file `0600`.
 
-The plugin deletes a copy with its Session, deletes copies of unknown Sessions when it starts, and deletes all copies when it is switched off.
+A copy of a compacted Session holds what the Agent still uses. A copy of a Session that was never compacted holds all of it and takes about as much disk space as its stored log.
+
+A copy is deleted with its Session. Copies of unknown Sessions and files that a crashed process left behind are deleted at the start, and all copies when the bundle is switched off.
 
 </details>
 
@@ -156,14 +182,16 @@ None; model requests are identical with and without the bundle.
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **The first open is slower** — without a usable copy the log is decoded and then reduced. Above the memory limit it is read twice, which takes about three to four times as long as without the bundle.
-- **Not every operation is limited** — forking a Session and switching the bundle off read complete history, as they do without the bundle.
-- **A long Session can stop opening** — a Session that grows beyond the limit without a compaction stays usable while it is live, but does not open again until the limit is raised or the bundle is off.
-- **Damaged logs above the limit are not repaired** — a log with invalid rows at its end is reported as corrupt, while a smaller one opens without them. An incomplete last write is repaired in both cases.
-- **The stored file is still read completely** — verifying the checksum reads every stored byte; the saving is decompression, parsing, and memory.
-- **Envelopes stay in memory** — a Session with very many events keeps a small object for each, and logs below the start are still validated on open.
+- **An open without a copy takes longer** — a large log is checked and written to its copy first, which takes about three to six times as long as without the bundle.
+- **Copies need disk space** — together about as much as the stored logs of the Sessions that were never compacted.
+- **Preparation uses processor time** — about 40 percent of one core until every Session has a copy, and again after the bundle was switched off and on.
+- **Archived Sessions are not prepared** — they open like any Session without a copy.
+- **The largest event and the context stay in memory** — an event is read as a whole, and an Agent holds the messages it sends.
+- **Resuming blocks the event loop while tokens are counted** — for as long as reading the messages in the context takes; without the bundle the same work follows a complete decode.
+- **A new state can block the event loop once** — a state registered after the copy was made, or one without a version whose value depends on removed content, is folded from the stored log synchronously on its first read. This includes states that only a running Agent registers, on the first resume of a compacted Session.
+- **Some views grow with the number of turns** — the turn outline and similar projections hold an entry per turn, with and without the bundle, and copy all entries for each turn. A log of 100,000 turns took 168 s to prepare and then opened in 0.5 s; without the bundle, viewing it blocked the event loop for 130 s.
+- **Only the shipped decoder is bounded for uncommon Node.js builds** — when the private Zstandard interface of Node.js is missing, each compressed frame is decompressed as a whole.
 - **Some short data of older events stays in raw reads** — tool names, short metadata, and long strings of event kinds the plugin does not know, such as titles, stay in the emptied events. No history reader offers those events.
-- **A new state can block the event loop once** — a state registered after the release, or one without a version whose value depends on removed content, is folded from the stored log synchronously on its first read.
 - **Automatic titles use the available history** — generating a new title for a compacted Session no longer sees its first messages.
 - **Image files stay reachable** — attachments are stored outside the Session log, and the bundle does not touch them.
 
@@ -173,6 +201,6 @@ None; model requests are identical with and without the bundle.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, and damages saved copies; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. The memory limit has its own section in the plugin and backend specs, which compare a log read row by row with the same log read at once. The backend side is covered by `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts`.
+`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, damages copies, and prepares stored Sessions in the background; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. Limits are replaced in the specs, so that small logs take the paths of large ones and can be compared with the same logs in memory. `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` and `event-pages.spec.ts` cover the copies, `packages/core/session/tests/paged-events.spec.ts` the event array.
 
 </details>

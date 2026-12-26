@@ -13,7 +13,9 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import type { Message, ToolHistory } from '@deepseek-ai/dsh-llm'
 import {
+  isPagedEvents,
   needsInheritedSeedMarker,
+  replaceEventPrefix,
   SessionLogOffset,
   SessionSeq,
   validateSessionEventData,
@@ -43,7 +45,7 @@ import { SurfaceManager } from './surface.ts'
 import { requestContextStateDefinition, requestHeaderStateDefinition } from './request-header.ts'
 import { snapshotToolHistory, toolHistoryStateDefinition } from './tool-history.ts'
 import type { ToolHistoryState } from './tool-history.ts'
-import { replaySurfaceEvents } from './validation.ts'
+import { foldStoredSurface, replaySurfaceEvents } from './validation.ts'
 
 export { SessionPreparation } from './preparation.ts'
 export type { SessionPreparationOptions } from './preparation.ts'
@@ -212,7 +214,7 @@ export class Session implements SessionInterface {
   /**
    * Surface-accepted references to the data's events, read by the surface and
    * the incremental folds. Transitional: it holds the same event objects as the
-   * data's log, and every append pushes to both.
+   * data's log, or reads the same stored ones, and every append pushes to both.
    */
   private log: SessionEvent[] = []
   /** The data this Session was constructed from; every append and event read goes through it. */
@@ -260,10 +262,17 @@ export class Session implements SessionInterface {
     projections: readonly SessionMessageProjection[] = [],
   ) {
     this.data = data
-    this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    replaySurfaceEvents(data.snapshotEvents(), this.log, this.surfaceManager)
-    data.shareLog?.(this.log)
+    const events = data.snapshotEvents()
+    const isPaged = isPagedEvents(events)
+    if (isPaged) this.log = events.slice()
+    this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
+    if (isPaged) foldStoredSurface(this.surfaceManager)
+    else replaySurfaceEvents(events, this.log, this.surfaceManager)
+    data.shareLog?.((prefix) => {
+      this.log = replaceEventPrefix(prefix, this.log)
+      this.surfaceManager.replaceLog(this.log)
+    })
     this.firstLiveSeq = SessionLogOffset(this.log.length)
     this.header = data.header
     const inheritedEventCount = data.inheritedEventCount

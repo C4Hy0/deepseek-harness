@@ -397,7 +397,7 @@ describe('open for reading', () => {
       expect(opened.reduction).toBe(reduction)
       const newer = { ...reduction }
       const restoring = opened.restoreHistory?.()
-      opened.substituteEvents?.([], newer)
+      opened.replaceHistory?.([], newer)
       await restoring
       expect(opened.reduction).toBe(newer)
     })

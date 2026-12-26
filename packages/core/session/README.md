@@ -145,6 +145,14 @@ The error code is `TOOL_NOT_STARTED` when the log holds no `tool/call` for the r
 
 `ToolCallRecovery` provides the same tracking for a live step: a driver passes each committed event to `observe()` and reads the pending results from `results()` before it closes the step.
 
+<a id="paged-events"></a>
+
+### Read events from storage when they are used
+
+`createPagedEvents(pages, sink?, before?)` returns an ordinary event array whose events `pages` supplies on demand, for logs that should not be held in memory. Indexing, iteration, `slice`, `concat`, and appending work as usual; `slice` and `concat` return paged arrays again, while methods such as `map` and spreading hold what they return. The first events cannot be replaced or removed. Pages contain only events that passed the validation of a Session log, so `checkSessionLog` and Session construction do not repeat it for them. `replaceEventPrefix(prefix, events)` puts equal events in place of the first ones, and `isPagedEvents(events)` tells whether reading an array may read storage.
+
+`eventsOfTypes(events, types, order?)` walks the events of some types, from either end, and reads nothing for the others. Use it for a search through a whole log.
+
 ### Encode sequence ranges
 
 `encodeSeqRanges(values)` and `decodeSeqRanges(value, maxEntries?)` convert a `sourceEventSeqs` list between its in-memory form and a shorter JSON form. Encoding replaces each run of three or more consecutive sequence numbers with an inclusive `[start, end]` pair, so `[1, 2, 3, 5, 6, 9]` becomes `[[1, 3], 5, 6, 9]`; a list that is not strictly increasing is returned as a copy without pairs. Decoding expands the pairs and throws a `TypeError` when the value is not an array, when an entry is neither a non-negative safe integer nor a `[start, end]` pair with `start <= end`, when the expanded list exceeds `maxEntries`, or when a list with pairs is not strictly increasing.
@@ -189,6 +197,7 @@ Each model attempt that reaches settlement commits one event: `assistant/message
 | [`src/validation.ts`](src/validation.ts) | Header, event-envelope, sequence, and inherited-cut validation shared by Session construction and `validateSessionLog`; header construction |
 | [`src/fork.ts`](src/fork.ts), [`src/fork-error.ts`](src/fork-error.ts) | `buildForkSeed`; `SessionForkError` and its codes |
 | [`src/repair.ts`](src/repair.ts) | Shared tool-result recovery for failed steps, interrupted logs, and fork seeds |
+| [`src/paged-events.ts`](src/paged-events.ts) | Event arrays that read their events from storage |
 | [`src/seq-ranges.ts`](src/seq-ranges.ts) | Range form of `sourceEventSeqs` lists |
 | [`src/known-event-types.ts`](src/known-event-types.ts) | Generated sets of known and message-projection event types |
 

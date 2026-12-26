@@ -95,8 +95,15 @@ export interface SessionFormatCodec {
   readonly version: number
   /** Decode one physical header into body-independent logical metadata. */
   decodeHeader(value: unknown): SessionFormatHeader
-  /** Create one row-at-a-time decoder with an explicit failure policy. */
-  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery): SessionFormatArtifactDecoder
+  /** Create one row-at-a-time decoder with an explicit failure policy; only the current codec can continue a decoded prefix. */
+  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery, prefix?: SessionFormatDecodedPrefix): SessionFormatArtifactDecoder
+}
+
+/** What an earlier decoder found in the rows before the next one. */
+export interface SessionFormatDecodedPrefix {
+  readonly eventCount: number
+  /** Seq of the last inherited end-seed marker in the prefix. */
+  readonly inheritedEventCount?: number | undefined
 }
 
 /** Stateful physical-row decoder used by streaming persistence restores. */
@@ -204,6 +211,12 @@ export interface SessionFormatRestoreOptions {
    * released current-format validation only after migration; current input receives only codec validation.
    */
   readonly validation: 'transformed' | 'current'
+  /** Array that receives the events, for logs that should not be held in memory. */
+  readonly collect?: SessionFormatEvent[]
+  /** Return a migrated artifact without validating it as a whole, because the caller does so in steps. */
+  readonly deferValidation?: boolean
+  /** Rows of a current artifact that `collect` already holds. */
+  readonly prefix?: SessionFormatDecodedPrefix
 }
 
 /** Build-static physical dispatch and adjacent migration catalog. */

@@ -57,10 +57,6 @@ const SAFE_SESSION_QUERY_FAILURES = {
     code: 'SESSION_QUERY_INVALID_LIMIT',
     message: 'session query result limit was rejected',
   },
-  SESSION_QUERY_LOG_TOO_LARGE: {
-    code: 'SESSION_QUERY_LOG_TOO_LARGE',
-    message: 'session event history exceeds the configured memory limit',
-  },
   SESSION_QUERY_INVALID_QUERY: {
     code: 'SESSION_QUERY_INVALID_QUERY',
     message: 'session query was rejected',

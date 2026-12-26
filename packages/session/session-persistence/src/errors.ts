@@ -6,10 +6,8 @@
  * @module @deepseek-ai/dsh-session-persistence/errors
  */
 
-import { HarnessError } from '@deepseek-ai/dsh-error'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { DecodedLogLimit } from './reducer.ts'
 
 /** The requested Session identity has no durable log visible to this caller. */
 export class SessionPersistenceNotFoundError extends Error {
@@ -100,26 +98,6 @@ export class SessionPersistenceCorruptionError extends Error {
   constructor(message: string, options: ErrorOptions) {
     super(message, options)
     this.name = 'SessionPersistenceCorruptionError'
-  }
-}
-
-/**
- * A stored log was not opened because even its reduced form exceeds the limit of the registered log reducer.
- * Nothing was written, and the Session opens once the limit is raised or the reducer is gone.
- */
-export class SessionLogTooLargeError extends HarnessError {
-  /**
-   * @param sessionId - the Session that stays closed.
-   * @param limit - the limit and what the user can do about it.
-   */
-  constructor(readonly sessionId: SessionId, limit: DecodedLogLimit) {
-    const mebibytes = Math.floor(limit.bytes / (1024 * 1024))
-    super(
-      `session "${sessionId}" was not opened, because the history it needs exceeds the memory limit of `
-      + `${String(limit.bytes)} bytes${mebibytes < 1 ? '' : ` (${String(mebibytes)} MiB)`} of decoded log; ${limit.advice}`,
-      'SESSION_LOG_TOO_LARGE',
-    )
-    this.name = 'SessionLogTooLargeError'
   }
 }
 

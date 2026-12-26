@@ -21,6 +21,6 @@ export type {
   BuildForkCreationResult, ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
   SessionForkMeta, SessionForkOptions, SessionStateDefinition, SessionStateEntry, SessionStateHandle, SessionStateKeySelection,
   SessionStateMeta, SessionStateRegistration, SessionStateRegistrationResult, SessionStateFold,
-  SessionStateSnapshot, SessionStoredStateRows,
+  SessionStateSnapshot, SessionStoredStateRows, StoredSessionEvents,
 } from './data.ts'
 export { appendInheritedSeedMarker, ArraySessionData, ReadonlyArraySessionData } from './data-array.ts'

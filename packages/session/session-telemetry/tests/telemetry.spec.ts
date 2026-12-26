@@ -330,7 +330,7 @@ describe('SessionTelemetryCoordinator on-demand capture', () => {
     const session = await liveSession(ctx, 'on-demand-reduced')
     appendTurn(session)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    session.readonlyView().substituteEvents?.([], {
+    session.readonlyView().replaceHistory?.([], {
       historyStart: SessionLogOffset(2), states: {}, foldableStates: [], visitCompleteHistory: () => {},
     })
     coordinator.captureSession(session)

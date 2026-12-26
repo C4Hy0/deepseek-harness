@@ -7,6 +7,7 @@
 import { isAbsolute } from 'node:path'
 import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Message } from '@deepseek-ai/dsh-llm'
+import { isPagedEvents, storedEventCount } from './paged-events.ts'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from './types.ts'
 import type { SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeedEventState, SurfaceEventType } from './types.ts'
 import { validateSessionEventData } from './surface.ts'
@@ -510,8 +511,17 @@ export function checkSessionLog(
   // `seq = log.length` contract the whole system relies on). Without this,
   // a bad seed would surface only later as a backend rejection or a silent
   // divergence between the live log and disk.
-  const events: SessionEvent[] = []
-  if (seed !== undefined) acceptSeedEvents(seed, mode, events)
+  let events: SessionEvent[] = []
+  if (seed !== undefined && isPagedEvents(seed)) {
+    // Stored events were validated when they were written to their pages, and are immutable.
+    events = seed.slice()
+    for (let index = storedEventCount(seed); index < seed.length; index++) {
+      const event = validateSeedEvent(seed[index] as SessionEvent, index, mode)
+      if (event !== seed[index]) events[index] = mode === 'snapshot' ? deepFreeze(event) : event
+    }
+  } else if (seed !== undefined) {
+    acceptSeedEvents(seed, mode, events)
+  }
   const checkedHeader = restoredHeader ?? snapshotSessionHeader(id, header)
   return {
     header: checkedHeader,

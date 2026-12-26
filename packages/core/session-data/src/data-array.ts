@@ -5,12 +5,12 @@
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
-import { needsInheritedSeedMarker, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+import { eventsOfTypes, isPagedEvents, needsInheritedSeedMarker, replaceEventPrefix, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_DATA_READONLY, SESSION_DATA_SERVICE_UNAVAILABLE, SESSION_EVENT_MISMATCH } from './data.ts'
 import type {
   ReadonlySessionData, SessionData, SessionDataService, SessionForkOptions, SessionStateEntry, SessionStateKeySelection,
-  SessionStateSnapshot,
+  SessionStateSnapshot, StoredSessionEvents,
 } from './data.ts'
 
 /**
@@ -28,12 +28,12 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
   /** The `sessionData` service the data was constructed with. */
   readonly #service: SessionDataService
   /** Accepted events; `append` grows them only on writable instances. */
-  protected readonly events: SessionEvent[]
+  protected events: SessionEvent[]
   /** Cached immutable full snapshot, reused until the next append. */
   protected eventsSnapshot: readonly SessionEvent[] | undefined
   private view: ReadonlySessionData | undefined
-  /** Accepted-event array of the Session constructed over this data; see {@link SessionData.shareLog}. */
-  private sessionLog: SessionEvent[] | undefined
+  /** Replaces the first events of the Session constructed over this data; see {@link SessionData.shareLog}. */
+  private replaceSessionLog: ((prefix: readonly SessionEvent[]) => void) | undefined
   private currentReduction: SessionHistoryReduction | undefined
 
   /**
@@ -87,7 +87,7 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     toSeqExclusive: SessionLogOffset = this.seq,
   ): readonly SessionEvent[] {
     if (fromSeq === 0 && toSeqExclusive === this.events.length) {
-      this.eventsSnapshot ??= Object.freeze([...this.events])
+      this.eventsSnapshot ??= Object.freeze(this.events.slice())
       return this.eventsSnapshot
     }
     return Object.freeze(this.events.slice(fromSeq, toSeqExclusive))
@@ -101,34 +101,37 @@ export class ReadonlyArraySessionData implements ReadonlySessionData {
     return Promise.resolve(this.snapshotEvents(fromSeq, toSeqExclusive))
   }
 
+  get stored(): StoredSessionEvents | undefined {
+    if (!isPagedEvents(this.events)) return undefined
+    const events = this.events.slice()
+    return { events, ofTypes: (types, order) => eventsOfTypes(events, types, order) }
+  }
+
   get reduction(): SessionHistoryReduction | undefined {
     return this.currentReduction
   }
 
-  substituteEvents(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
-    for (const event of events) {
-      const held = this.events[event.seq]
-      if (held?.type !== event.type || held.time !== event.time) {
-        throw new HarnessError(
-          `session "${this.header.id}" holds no event like the substitute for seq ${String(event.seq)}`,
-          SESSION_EVENT_MISMATCH,
-        )
-      }
+  replaceHistory(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
+    for (const [index, event] of events.entries()) {
+      if (this.events[index]?.type === event.type) continue
+      throw new HarnessError(
+        `session "${this.header.id}" holds no event like the replacement for seq ${String(index)}`, SESSION_EVENT_MISMATCH,
+      )
     }
-    for (const event of events) {
-      this.events[event.seq] = event
-      if (this.sessionLog !== undefined) this.sessionLog[event.seq] = event
+    if (events.length > 0) {
+      this.events = replaceEventPrefix(events, this.events)
+      this.replaceSessionLog?.(events)
     }
     this.currentReduction = reduction
     this.eventsSnapshot = undefined
   }
 
   /**
-   * Receive the Session's accepted-event array; see {@link SessionData.shareLog}.
-   * @param log - the Session's array, indexed by seq.
+   * Learn how to replace the first events of the Session's own log; see {@link SessionData.shareLog}.
+   * @param replace - puts equal events in place of the Session's first ones.
    */
-  shareLog(log: SessionEvent[]): void {
-    this.sessionLog = log
+  shareLog(replace: (prefix: readonly SessionEvent[]) => void): void {
+    this.replaceSessionLog = replace
   }
 
   /**
@@ -235,12 +238,16 @@ class ReadonlySessionDataView implements ReadonlySessionData {
     return this.source.snapshotEvents(fromSeq, toSeqExclusive)
   }
 
+  get stored(): StoredSessionEvents | undefined {
+    return this.source.stored
+  }
+
   get reduction(): SessionHistoryReduction | undefined {
     return this.source.reduction
   }
 
-  substituteEvents(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
-    this.source.substituteEvents(events, reduction)
+  replaceHistory(events: readonly SessionEvent[], reduction: SessionHistoryReduction | undefined): void {
+    this.source.replaceHistory(events, reduction)
   }
 
   restoreHistory(): Promise<void> {

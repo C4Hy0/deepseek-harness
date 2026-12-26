@@ -12,6 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { errorChain } from '@deepseek-ai/dsh-llm'
+import { isPagedEvents } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import {
   assertContiguous,
@@ -165,13 +166,13 @@ export class JsonlSessionHandle implements SessionHandle {
     return result
   }
 
-  /** Read one slice from the prepared historical prefix retained by this handle. */
   /** Drop the log decoded at open while the stored file alone can serve the next read. */
   releasePrimed(): void {
     const { tornTruncateTo, recoveredTail = [] } = this.state
     if (this.access === 'write' && tornTruncateTo === undefined && recoveredTail.length === 0) this.state.primed = undefined
   }
 
+  /** Read one slice from the prepared historical prefix retained by this handle. */
   private readPrimed(source: SessionHandleReadResult, offset: number, length: number): SessionHandleReadResult {
     this.observedLength = Math.max(this.observedLength, source.events.length)
     return sliceOf(source, offset, length)
@@ -193,22 +194,6 @@ export class JsonlSessionHandle implements SessionHandle {
   }
 
   /**
-   * Store every accepted event and report how many the log then holds.
-   * @param measure - reads the physical length while no append runs.
-   * @returns the event count and physical length, or undefined while the file holds other bytes than those events.
-   */
-  async storedExtent(measure: () => Promise<number>): Promise<{ readonly eventCount: number; readonly byteLength: number } | undefined> {
-    await this.drainLive()
-    let extent: { eventCount: number; byteLength: number } | undefined
-    await this.run('measure', async () => {
-      const { materialized, tornTruncateTo, recoveredTail, cursor } = this.state
-      if (!materialized || tornTruncateTo !== undefined || (recoveredTail?.length ?? 0) > 0) return
-      extent = { eventCount: cursor, byteLength: await measure() }
-    })
-    return extent
-  }
-
-  /**
    * Durably append a contiguous batch; see the seam contract.
    * @param events - the contiguous batch in seq order.
    * @param options - optional cancellation observed before the write starts.
@@ -217,7 +202,8 @@ export class JsonlSessionHandle implements SessionHandle {
     this.assertOpen('append')
     // Validate and deep-snapshot the batch HERE, before queueing behind the
     // chain, so the checked value is exactly the value persisted.
-    const batch = materializeAppendBatch(events)
+    // Stored events are immutable already, and copying them would hold the whole log.
+    const batch = isPagedEvents(events) ? events.slice() : materializeAppendBatch(events)
     return this.run('append', async () => {
       options?.signal?.throwIfAborted()
       await this.persistContiguous(batch)

@@ -14,6 +14,7 @@ import {
   SessionLogOffset,
   SessionSeq,
   validateSessionEventData,
+  storedSurface,
   validateSurfaceMetadata,
 } from '@deepseek-ai/dsh-session'
 import type {
@@ -21,6 +22,7 @@ import type {
   SessionMessageProjection,
   SessionSeqCursor,
   SessionSurface,
+  SessionSurfaceCheckpoint,
   SurfaceFoldReplacement,
   SurfaceFoldResult,
   SurfaceOp,
@@ -312,6 +314,29 @@ export class SurfaceManager implements SessionSurface {
     private readonly projections: readonly SessionMessageProjection[] = [],
   ) {
     this._lastProcessedSeq = baseSeq === 0 ? -1 : SessionSeq(baseSeq - 1)
+    const stored = baseSeq === 0 ? storedSurface(log) : undefined
+    if (stored === undefined || stored.eventCount === 0) return
+    this._state = { ...createFoldState(), ...stored.surface, nodes: [...stored.surface.nodes] }
+    this._lastProcessedSeq = SessionSeq(stored.eventCount - 1)
+  }
+
+  /**
+   * Continue over another array that holds equal events.
+   * @param log - replacement for the log; reads of older events go to it from now on.
+   */
+  replaceLog(log: readonly SessionEvent[]): void {
+    void this.nodes
+    this.log = log
+  }
+
+  /**
+   * Describe the current fold for a reader that starts after the same events.
+   * @returns the checkpoint, or undefined when message projections took part, whose definitions a reader has to supply.
+   */
+  checkpoint(): SessionSurfaceCheckpoint | undefined {
+    const { nodes } = this
+    const { projections, replaceGeneration, contentGeneration } = this._state
+    return projections.size > 0 ? undefined : { nodes: [...nodes], replaceGeneration, contentGeneration }
   }
 
   /**

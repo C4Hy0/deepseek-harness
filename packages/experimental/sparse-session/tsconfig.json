@@ -12,9 +12,8 @@
     { "path": "../../../vendor/schemastery" },
     { "path": "../../core/session" },
     { "path": "../../core/session-data" },
-    { "path": "../../core/session-store" },
     { "path": "../../session/session-persistence" },
-    { "path": "../../util/atomic-write" },
-    { "path": "../../util/values" }
+    { "path": "../../util/values" },
+    { "path": "../../workspace/workspace" }
   ]
 }

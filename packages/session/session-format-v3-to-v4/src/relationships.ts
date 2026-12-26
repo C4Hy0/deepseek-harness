@@ -34,6 +34,22 @@ function earlier(value: SessionFormatJsonValue | undefined, seq: number, subject
   return coordinate
 }
 
+/** Find the `compaction/start` seqs of compactions whose log prefix was inherited before they ended. */
+function abandonedCompactions(events: readonly SessionFormatEvent[], knownEventTypes: ReadonlySet<string>): ReadonlySet<number> {
+  const abandoned = new Set<number>()
+  let start: number | undefined
+  for (const event of events) {
+    if (!knownEventTypes.has(event.type)) continue
+    if (event.type === 'compaction/start') start = event.seq
+    if (event.type === 'compaction/end') start = undefined
+    if (event.type === 'session/end-seed') {
+      if (start !== undefined) abandoned.add(start)
+      start = undefined
+    }
+  }
+  return abandoned
+}
+
 interface ToolState {
   readonly name: SessionFormatJsonValue | undefined
   readonly arguments: SessionFormatJsonValue | undefined
@@ -56,7 +72,7 @@ interface ScheduledRetry {
   started: boolean
 }
 
-/** One native artifact's lifecycle state; no state survives between reads. */
+/** One native artifact's lifecycle state. */
 class Relationships {
   turn: number | null = null
   step: number | null = null
@@ -74,19 +90,15 @@ class Relationships {
   readonly scheduledRetries = new Map<string, ScheduledRetry>()
   readonly retryIds = new Set<string>()
   readonly commands = new Set<string>()
-  readonly orphanCompactions = new Set<number>()
 
-  constructor(readonly artifact: SessionFormatArtifact, readonly knownEventTypes: ReadonlySet<string>) {
-    let start: number | undefined
-    for (const event of artifact.events) {
-      if (!knownEventTypes.has(event.type)) continue
-      if (event.type === 'compaction/start') start = event.seq
-      if (event.type === 'compaction/end') start = undefined
-      if (event.type === 'session/end-seed') {
-        if (start !== undefined) this.orphanCompactions.add(start)
-        start = undefined
-      }
-    }
+  /** `compaction/start` seqs that a later end-seed marker abandoned. */
+  readonly orphanCompactions: ReadonlySet<number>
+
+  constructor(
+    readonly artifact: SessionFormatArtifact, readonly knownEventTypes: ReadonlySet<string>,
+    orphanCompactions = abandonedCompactions(artifact.events, knownEventTypes),
+  ) {
+    this.orphanCompactions = orphanCompactions
   }
 
   requireTurn(type: string): void {
@@ -207,7 +219,8 @@ class Relationships {
     if (['rootCallId', 'parentCallId', 'name', 'arguments'].some(key => !isDeepStrictEqual(existing.data[key], data[key]))) {
       throw new SessionFormatError('PTC dispatch does not match its start')
     }
-    existing.settled = true
+    // Later events refer only to the root of a settled dispatch, so its arguments are not kept.
+    this.dispatches.set(id, { data: { rootCallId: root }, settled: true })
   }
 
   retry(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
@@ -404,4 +417,40 @@ function titleSources(
 export function assertV4LifecycleRelationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
   const state = new Relationships(artifact, knownEventTypes)
   for (const event of artifact.events) state.accept(event)
+}
+
+/** Fields of {@link Relationships} that later events depend on. */
+const LIFECYCLE_STATE = [
+  'turn', 'step', 'nextTurn', 'nextStep', 'provider', 'surface', 'protectedHead', 'compaction', 'tools', 'dispatches', 'retryChains',
+  'scheduledRetries', 'retryIds', 'commands',
+] as const
+
+/** The lifecycle checks of {@link assertV4LifecycleRelationships}, one event at a time. */
+export interface V4LifecycleFold {
+  /** Whether a compaction started and did not end yet. */
+  readonly isCompacting: boolean
+  /** Check the next event, which the artifact already holds. */
+  accept(event: SessionFormatEvent): void
+  /** Return the state after the last event, which later events change. */
+  state(): Readonly<Record<string, unknown>>
+}
+
+/**
+ * Start or continue the lifecycle checks.
+ * @param artifact - header and events, of which earlier ones are read back.
+ * @param knownEventTypes - installed event types whose payloads this reader interprets.
+ * @param isComplete - whether the artifact holds every event; otherwise no compaction counts as abandoned.
+ * @param state - state of an earlier fold, which this one then owns.
+ * @returns the fold.
+ */
+export function foldV4Lifecycle(
+  artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>, isComplete: boolean, state?: Readonly<Record<string, unknown>>,
+): V4LifecycleFold {
+  const lifecycle = new Relationships(artifact, knownEventTypes, isComplete ? undefined : new Set())
+  Object.assign(lifecycle, state)
+  return {
+    get isCompacting() { return lifecycle.compaction !== undefined },
+    accept: (event) => { lifecycle.accept(event) },
+    state: () => Object.fromEntries(LIFECYCLE_STATE.map(key => [key, lifecycle[key]])),
+  }
 }

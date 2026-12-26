@@ -8,9 +8,9 @@ import type { GenerateOptions, LlmImageRequestPricing, Message, StreamChunk, Tok
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { type SessionId } from '@deepseek-ai/dsh-session'
+import { createPagedEvents, type SessionId } from '@deepseek-ai/dsh-session'
 import { type Session, canonicalHeader } from '@deepseek-ai/dsh-session-store'
-import type { EpochHeader } from '@deepseek-ai/dsh-session'
+import type { EpochHeader, SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { MemorySessionDataService, createUnpublishedSession } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -246,6 +246,46 @@ describe('request projection pricing', () => {
       projections: [imageOffloadProjection],
     })
     expect(meter.measure(restored).surfaceTokens).toBe(after.surfaceTokens)
+  })
+
+  it('starts over a stored log with the same measurement as over one in memory, reading only messages in context', async () => {
+    const { ctx, meter, session } = await harness(() => fixedPricing)
+    const say = (text: string) => createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+    const shown = session.append('user/message', imageMessage('shown'), { surfaceOp: 'append' }).seq
+    session.append('user/message', imageMessage('kept'), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 10 })
+    session.append('image/offload', { targets: [{ seq: shown, imageIndexes: [0] }] })
+    session.append('user/message', say('left the context'), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('other'), { inputTokens: 700, outputTokens: 20 })
+    const nodes = [...session.surface.nodes]
+    const [first, last] = [nodes[0], nodes.at(-2)]
+    if (first === undefined || last === undefined) throw new Error('the log has messages')
+    session.append('user/message', say('summary'), { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: nodes.slice(0, -1) })
+    session.append('user/message', imageMessage('after'), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('other'))
+
+    const events = session.snapshotEvents()
+    const read = new Set<number>()
+    for (let length = 1; length <= events.length; length++) {
+      const measured = []
+      for (const [index, seed] of [events.slice(0, length), createPagedEvents({
+        length, typeAt: seq => (events[seq] as SessionEvent).type,
+        eventAt: (seq) => {
+          const event = events[seq] as SessionEvent
+          return { ...event, get data() { read.add(seq); return event.data } } as SessionEvent
+        },
+      })].entries()) {
+        const id = brandString<SessionId>(`started-${String(length)}-${String(index)}`)
+        const started = await createUnpublishedSession(ctx, { id, seed, projections: [imageOffloadProjection] })
+        // Projections of a real stored log come with it; here they fold from its events first.
+        ctx.sessionProjections.getProjections(started)
+        read.clear()
+        measured.push(meter.measure(started))
+      }
+      expect(measured[1]).toEqual(measured[0])
+    }
+    expect(read.size).toBeGreaterThan(0)
+    expect(read.has(events.findIndex(event => JSON.stringify(event).includes('"left the context"')))).toBe(false)
   })
 
   it('fails loud when a route answers a mismatched occurrence count', async () => {

@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import type SqliteSessionSearch from '../src/index.ts'
 import { PersistenceSource } from '../src/source-persistence.ts'
@@ -36,6 +37,54 @@ describe('persistence source', () => {
     s.emit(s.live('orphan'), event(7, 'turn/start', { turn: 2 }))
     expect((await ids(search, { query: 'orphan prefix' })).sort()).toEqual(['gone', 'orphan'])
     expect((await search.searchSession({ sessionId: SessionId('orphan'), query: 'prefix' })).items.map(item => item.seq)).toEqual([3])
+  })
+
+  it('finds only what readers are offered after the history of a Session changed, also while it is live', async () => {
+    const s = await jsonlStore()
+    await s.store('a', turns(0, 'early anchor', 'later comet'))
+    await s.store('cold', turns(0, 'cold anchor', 'cold comet'))
+    const search = await s.mount()
+    const session = s.live('a')
+    const third = turns(12, 'live nebula')
+    s.emit(session, ...third)
+    await s.append('a', third)
+    expect((await ids(search, { query: 'anchor' })).sort()).toEqual(['a', 'cold'])
+    const find = async (query: string) =>
+      (await search.searchSession({ sessionId: SessionId('a'), query })).items.map(item => item.seq)
+    expect(await find('nebula')).toEqual([15])
+
+    // Stands for a plugin that removes the content of the first turn.
+    const registration = s.ctx.sessionPersistence.registerLogReducer({
+      directory: join(s.root, 'copies'), producer: 'spec', memory: () => ({ decodeBytes: 1e6, inlineBytes: 1e6, cacheBytes: 1e6 }),
+      analyze: () => {
+        const surface: SessionSeq[] = []
+        return {
+          add: (added) => { if ('surfaceOp' in added) surface.push(added.seq) },
+          finish: () => ({
+            historyStart: SessionLogOffset(6), surface,
+            reduce: added => added.type === 'assistant/message' && added.seq < 6
+              ? { ...added, data: { ...added.data, message: { ...added.data.message, content: [] } } } : added,
+            describe: () => ({ add: () => {}, finish: () => ({ historyStart: SessionLogOffset(6), states: {}, foldableStates: [] }) }),
+          }),
+        }
+      },
+    })
+    s.ctx.emit('session-data/history-changed', undefined)
+    expect(await ids(search, { query: 'anchor' })).toEqual([])
+    expect((await ids(search, { query: 'comet' })).sort()).toEqual(['a', 'cold'])
+    expect(await find('nebula')).toEqual([15])
+    const fourth = turns(18, 'after the change')
+    s.emit(session, ...fourth)
+    await s.append('a', fourth)
+    expect(await find('after the change')).toEqual([21])
+
+    registration?.suspend()
+    s.ctx.emit('session-data/history-changed', SessionId('a'))
+    s.emit(session, event(24, 'turn/start', { turn: 5 }))
+    await s.append('a', [event(24, 'turn/start', { turn: 5 })])
+    expect(await find('anchor')).toEqual([3])
+    expect(await find('after the change')).toEqual([21])
+    await registration?.dispose()
   })
 
   it('indexes live events as they are appended and reads gaps from persistence', async () => {

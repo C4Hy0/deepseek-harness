@@ -12,6 +12,7 @@ import type {
   SessionFormatHeader,
   SessionFormatJsonObject,
   SessionFormatJsonValue,
+  SessionFormatDecodedPrefix,
   SessionFormatRecovery,
 } from '@deepseek-ai/dsh-session-format'
 import { assertReleasedV2Header } from './validation.ts'
@@ -27,8 +28,8 @@ export const releasedV2SessionFormatCodec = Object.freeze({
   decodeHeader(value: unknown) {
     return decodePhysicalHeader(value)
   },
-  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery) {
-    return createDecoder(headerValue, recovery)
+  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery, prefix?: SessionFormatDecodedPrefix) {
+    return createDecoder(headerValue, recovery, prefix)
   },
   encodeHeader(header: SessionFormatHeader, inheritedEventCount: number) {
     return encodeHeader(header, inheritedEventCount)
@@ -75,11 +76,12 @@ function decodePhysicalHeader(value: unknown): SessionFormatHeader {
 function createDecoder(
   headerValue: unknown,
   recovery: SessionFormatRecovery,
+  prefix?: SessionFormatDecodedPrefix,
 ): SessionFormatArtifactDecoder {
   const header = decodePhysicalHeader(headerValue)
-  let rowIndex = 0
-  let eventCount = 0
-  let inheritedEventCount: number | undefined
+  let eventCount = prefix?.eventCount ?? 0
+  let rowIndex = eventCount
+  let inheritedEventCount = prefix?.inheritedEventCount
   let issue: SessionFormatError | undefined
   return {
     header,

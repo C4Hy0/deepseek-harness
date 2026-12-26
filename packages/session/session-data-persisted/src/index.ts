@@ -100,7 +100,7 @@ export class PersistedSessionDataService extends SessionDataService {
       signal?.throwIfAborted()
       const closers = interruptedTurnClosers(read.events)
       const log = checkSessionLog(
-        id, structuredClone(handle.header), [...read.events, ...closers], handle.inheritedEventCount, read.eventState,
+        id, structuredClone(handle.header), read.events.concat(closers), handle.inheritedEventCount, read.eventState,
       )
       if (closers.length > 0) await handle.append(closers)
       return new PersistedSessionData(log, this, { handle, storedCount: log.events.length, reduction: read.reduction })
@@ -130,7 +130,7 @@ export class PersistedSessionDataService extends SessionDataService {
     await handle.close()
     const stored = read.events
     // Closers stay in memory: a reader must not write to the stored log.
-    const events = [...stored, ...interruptedTurnClosers(stored)]
+    const events = stored.concat(interruptedTurnClosers(stored))
     let log: CheckSessionLogResult
     try {
       log = checkSessionLog(id, structuredClone(handle.header), events, handle.inheritedEventCount, read.eventState)

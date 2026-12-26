@@ -1,7 +1,7 @@
 /** Live/persisted logical-corpus resolution for session-query. */
 
 import type { Context, Fiber } from '@deepseek-ai/cordis'
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { isPagedEvents, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
@@ -126,7 +126,7 @@ export class SessionCorpus {
     const snapshot = {
       header: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
-      events: loaded.events.map(event => structuredClone(event)),
+      events: detachedEvents(loaded.events),
       historyStart: loaded.historyStart,
     }
     signal?.throwIfAborted()
@@ -313,9 +313,6 @@ async function inspectPersisted(
         { cause: error },
       )
     }
-    if (error instanceof Error && error.name === 'SessionLogTooLargeError') {
-      throw new SessionQueryError(error.message, 'SESSION_QUERY_LOG_TOO_LARGE', { cause: error })
-    }
     throw new SessionQueryError(
       `failed to read stored session "${sessionId}": ${errorMessage(error)}`,
       'SESSION_QUERY_PERSISTENCE_FAILED',
@@ -324,12 +321,21 @@ async function inspectPersisted(
   }
 }
 
+/**
+ * Copy events for a caller that owns the result.
+ * @param events - committed events.
+ * @returns detached events; stored ones, which are immutable, stay in storage until they are read.
+ */
+export function detachedEvents(events: readonly SessionEvent[]): SessionEvent[] {
+  return isPagedEvents(events) ? events.slice() : events.map(event => structuredClone(event))
+}
+
 function snapshotLive(session: Session): LogicalSession {
   return {
     header: structuredClone(session.header),
     inheritedEventCount: session.inheritedEventCount,
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-    events: session.snapshotEvents().map(event => structuredClone(event)),
+    events: detachedEvents(session.snapshotEvents()),
     historyStart: session.readonlyView().reduction?.historyStart ?? SessionLogOffset(0),
   }
 }

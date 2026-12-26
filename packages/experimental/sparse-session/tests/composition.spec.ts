@@ -107,7 +107,7 @@ it('mounts from the shipped patch, hides the older history of a stored Session, 
   const opened = await sparse.sessionData.open(SessionId('composed'), { mode: 'read' })
   expect(opened.reduction?.historyStart).toBe(summary.seq)
   expect(JSON.stringify(await opened.readEvents())).not.toContain('prompt 1')
-  await vi.waitFor(async () => { expect(await readdir(join(home, 'cache', 'sparse-session'))).toHaveLength(1) })
+  await vi.waitFor(async () => { expect(await readdir(join(home, 'cache', 'sparse-session'))).toEqual([expect.stringMatching(/\.pages$/u)]) })
   const { session, close } = await enter(sparse, 'restore')
   await vi.waitFor(() => { expect(session.readonlyView().reduction?.historyStart).toBe(summary.seq) }, { timeout: 10_000 })
   await close()

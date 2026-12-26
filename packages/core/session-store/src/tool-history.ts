@@ -333,4 +333,5 @@ export const toolHistoryStateDefinition = {
   key: 'toolHistory',
   init: createToolHistoryState,
   apply: advanceToolHistory,
+  eventTypes: new Set(['request/header', 'developer/message']),
 } satisfies SessionStateDefinition<'toolHistory', ToolHistoryState>

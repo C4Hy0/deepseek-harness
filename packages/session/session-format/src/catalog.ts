@@ -137,22 +137,29 @@ export function createSessionFormatCatalog(options: SessionFormatCatalogOptions)
     return { header: decoder.header, decodeRow: (row) => { decoder.decodeRow(row, context) } }
   }
 
+  function migratedRestorer(isValidated: boolean, validation: SessionFormatRestoreOptions['validation']): SessionFormatArtifactRestorer {
+    if (!isValidated) return identityArtifact
+    return validation === 'current' ? options.restoreCurrent : options.restoreTransformedCurrent
+  }
+
   function createRestore(
     headerValue: unknown,
     restoreOptions: SessionFormatRestoreOptions,
   ): SessionFormatRestore {
     const { storedVersion, codec } = artifactCodec(headerValue)
-    const decoder = codec.createDecoder(headerValue, restoreOptions.recovery)
+    const decoder = codec.createDecoder(headerValue, restoreOptions.recovery, restoreOptions.prefix)
     const sourceCut = decoder.headerInheritedEventCount
+    const collector = new SessionFormatEventCollector(restoreOptions.collect)
+    const isValidated = restoreOptions.deferValidation !== true
     if (storedVersion === chain.currentVersion) {
       return new CurrentSessionFormatRestore(
         decoder,
         sourceCut,
-        restoreOptions.validation === 'current' ? options.restoreCurrent : identityArtifact,
+        isValidated && restoreOptions.validation === 'current' ? options.restoreCurrent : identityArtifact,
         chain.currentVersion,
+        collector,
       )
     }
-    const collector = new SessionFormatEventCollector()
     const migration = chain.createStream(
       decoder.header,
       sourceCut,
@@ -163,9 +170,7 @@ export function createSessionFormatCatalog(options: SessionFormatCatalogOptions)
       sourceCut,
       migration,
       collector,
-      restoreOptions.validation === 'current'
-        ? options.restoreCurrent
-        : options.restoreTransformedCurrent,
+      migratedRestorer(isValidated, restoreOptions.validation),
       restoreOptions.validation,
       storedVersion,
       chain.currentVersion,
@@ -186,13 +191,13 @@ type SessionFormatArtifactRestorer = (artifact: SessionFormatArtifact) => Sessio
 
 class CurrentSessionFormatRestore implements SessionFormatRestore {
   readonly header: SessionFormatArtifact['header']
-  private readonly collector = new SessionFormatEventCollector()
 
   constructor(
     private readonly decoder: SessionFormatArtifactDecoder,
     private readonly sourceInheritedEventCount: number | undefined,
     private readonly restoreArtifact: SessionFormatArtifactRestorer,
     private readonly currentVersion: number,
+    private readonly collector: SessionFormatEventCollector,
   ) {
     this.header = decoder.header
   }

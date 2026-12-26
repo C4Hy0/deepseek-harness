@@ -5,11 +5,11 @@ import { Context } from '@deepseek-ai/cordis'
 import { appendFile, mkdtemp, mkdir, open, rm, readFile, writeFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { scheduler } from 'node:timers/promises'
-import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
+import { isPagedEvents, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
-import type { SessionLogReducer, SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath,
@@ -786,25 +786,58 @@ describe('JsonlSessionPersistence: immutable format generations', () => {
     }
   })
 
-  it('refuses to migrate an older log above a reducer limit, and migrates it below', async () => {
-    const header = meta('released-v0-limited', '/work')
-    const sourcePath = historicalLogPath(root, header.cwd, header.id)
-    const source = Buffer.from(
-      `${JSON.stringify(releasedV0Header(header))}\n${migrationOneTurnLog().map(event => JSON.stringify(event)).join('\n')}\n`,
-    )
+  it.each(['read', 'write'] as const)('converts an older log that should not be held in pages, with the same result (%s)', async (access) => {
+    const v1 = meta('released-v1-paged', '/work')
+    const sourcePath = generationLogPath(root, v1.cwd, v1.id, 1, 'none')
+    const source = Buffer.from(releasedV1PackedPhysicalLog(v1))
+    const child: SessionHeader = { ...meta('released-child', '/work'), parentSession: v1.id, origin: 'subagent' }
+    const childPath = historicalLogPath(root, child.cwd, child.id)
     await mkdir(dirname(sourcePath), { recursive: true })
+    await mkdir(dirname(childPath), { recursive: true })
     await writeFile(sourcePath, source)
-    const reducer = (bytes: number): SessionLogReducer => ({
-      limit: { bytes, advice: 'raise it' },
-      load: () => Promise.resolve(undefined), reduce: () => Promise.resolve(undefined),
-      reduceStreamed: () => Promise.reject(new Error('older logs are not streamed')), store: () => {}, discard: () => {},
+    await writeFile(childPath, `${JSON.stringify(releasedV0Header(child))}\n${migrationOneTurnLog().map(event => JSON.stringify(event)).join('\n')}\n`)
+    const expected = (await readAll(ctx.sessionPersistence, v1.id)).events
+    ctx.sessionPersistence.releaseDecodedLog(v1.id)
+
+    const directory = join(root, '..', `${basename(root)}-copies`)
+    const registration = ctx.sessionPersistence.registerLogReducer({
+      directory, producer: 'test', memory: () => ({ decodeBytes: 10, inlineBytes: 0, cacheBytes: 0 }),
+      analyze: () => ({
+        add: () => {},
+        finish: () => ({
+          historyStart: SessionLogOffset(3), surface: [], reduce: event => event,
+          describe: () => ({ add: () => {}, finish: () => ({ historyStart: SessionLogOffset(3), states: {}, foldableStates: [] }) }),
+        }),
+      }),
     })
-    const low = ctx.sessionPersistence.registerLogReducer(reducer(100))
-    await expect(ctx.sessionPersistence.open(header.id, 'read')).rejects.toMatchObject({ code: 'SESSION_LOG_TOO_LARGE' })
-    expect(await readFile(sourcePath)).toEqual(source)
-    await low?.dispose()
-    ctx.sessionPersistence.registerLogReducer(reducer(1_000_000))
-    expect((await readAll(ctx.sessionPersistence, header.id)).events.length).toBeGreaterThan(0)
+    try {
+      const handle = await ctx.sessionPersistence.open(v1.id, access)
+      const { events, reduction } = await handle.read()
+      expect(isPagedEvents(events)).toBe(true)
+      expect(events).toEqual(expected)
+      // Only converting the log makes its older history removable.
+      expect(reduction?.historyStart ?? 0).toBe(0)
+      expect(await readFile(sourcePath)).toEqual(source)
+      if (access === 'write') await handle.append([{ type: 'turn/start', seq: SessionSeq(expected.length), time: 99, data: { turn: 2 } }])
+      await handle.close()
+      if (access === 'read') {
+        // The next open uses the copy, until a child from which the conversion takes facts changes.
+        const [copy = ''] = await readdir(directory)
+        const made = await stat(join(directory, copy))
+        expect((await readAll(ctx.sessionPersistence, v1.id)).events).toEqual(expected)
+        expect((await stat(join(directory, copy))).mtimeMs).toBe(made.mtimeMs)
+        await writeFile(childPath, `${await readFile(childPath, 'utf8')} `)
+        expect((await readAll(ctx.sessionPersistence, v1.id)).events).toEqual(expected)
+        expect((await stat(join(directory, copy))).mtimeMs).not.toBe(made.mtimeMs)
+      }
+    } finally {
+      await registration?.dispose()
+      await rm(directory, { recursive: true, force: true })
+    }
+    if (access === 'read') return
+    const stored = await readAll(ctx.sessionPersistence, v1.id)
+    expect(stored.events.slice(0, -1)).toEqual(expected)
+    expect(await stat(logPath(root, v1.cwd, v1.id, 'none'))).toBeDefined()
   })
 
   it('projects a released v0 header through stat and list without reading or mutating its body', async () => {

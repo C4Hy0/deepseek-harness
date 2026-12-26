@@ -1,9 +1,12 @@
+import { deserialize, serialize } from 'node:v8'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { type SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES, type SessionId, SessionLogOffset, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
-import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+import type { SessionFormatArtifact, SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+import { assertReleasedV4Relationships, V4RelationshipFold } from '../src/index.ts'
+import type { V4RelationshipState } from '../src/index.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
 type Row = { type: string; data: Record<string, unknown>; surfaceOp?: unknown; sourceEventSeqs?: number[]; ignorable?: true }
@@ -246,5 +249,64 @@ describe('V4 protected system surface and malformed relationship inputs', () => 
       row('turn/end', { turn: 1, reason: { kind: 'completed' } }), row('session/end-seed', { inherited: true }),
     ]
     expect(() => reopen(ctx, inherited, 5, true)).toThrow(/does not match the open turn/)
+  })
+})
+
+describe('V4RelationshipFold', () => {
+  const artifactOf = (rows: readonly Row[], inheritedEventCount = 0): SessionFormatArtifact => ({
+    header: { version: 4, id: 'folded', createdAt: 1, delegationDepth: 0, isSeeded: inheritedEventCount > 0 }, inheritedEventCount,
+    events: rows.map((candidate, seq) => ({ ...candidate, seq, time: seq + 1 })) as object[] as SessionFormatEvent[],
+  })
+  const catalog = (name: string): Row => row('subagent/catalog', { version: 3, childId: name, childCreatedAt: 1, mode: 'continuable', name, label: name })
+  const valid: [string, Row[]][] = [
+    ['tool exchanges', [...begin(), input(), request(), assistant(), toolCall(), result(), ...end()]],
+    ['a compaction', compact()],
+    ['nested dispatches', [...begin(), dispatch('start'), dispatch('start', { subCallId: 'grandchild', parentCallId: 'child' }), dispatch('end', { subCallId: 'grandchild', parentCallId: 'child' }), dispatch('end'), ...end()]],
+    ['retries', [...begin(), request(), retry(), retryStart(), retry({ retry: 2 }), retryStart({ retry: 2 }), ...end()]],
+    ['commands and children', [row('command/run', { commandId: 'c' }), catalog('first'), row('command/done', { commandId: 'c', kind: 'success', sourceEventSeq: 1 }), catalog('second')]],
+  ]
+
+  /** Check a log in two parts, the second one with the stored state of the first. */
+  function foldAt(artifact: SessionFormatArtifact, split: number): V4RelationshipFold {
+    const first = new V4RelationshipFold(artifact, KNOWN_SESSION_EVENT_TYPES)
+    for (const event of artifact.events.slice(0, split)) first.accept(event)
+    const state = deserialize(serialize(first.state())) as V4RelationshipState
+    const second = new V4RelationshipFold(artifact, KNOWN_SESSION_EVENT_TYPES, { state })
+    for (const event of artifact.events.slice(split)) second.accept(event)
+    return second
+  }
+
+  it.each(valid)('accepts %s when it stops after any event and continues from its stored state', (_name, rows) => {
+    const artifact = artifactOf(rows)
+    expect(() => { assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES) }).not.toThrow()
+    const whole = foldAt(artifact, 0).state()
+    for (let split = 1; split <= rows.length; split++) expect(foldAt(artifact, split).state()).toEqual(whole)
+  })
+
+  it.each([
+    ['a second result', [...valid[0]![1].slice(0, 7), result()]],
+    ['a repeated summary', [...compact().slice(0, 4), compact()[3]!]],
+    ['a repeated settlement', [...begin(), dispatch('start'), dispatch('end'), dispatch('end')]],
+    ['a child of an unknown dispatch', [...begin(), dispatch('start', { parentCallId: 'unknown' })]],
+    ['a repeated retry start', [...begin(), request(), retry(), retryStart(), retryStart()]],
+    ['a repeated command', [row('command/run', { commandId: 'c' }), row('command/run', { commandId: 'c' })]],
+    ['a repeated child', [catalog('first'), catalog('first')]],
+  ] satisfies [string, Row[]][])('rejects %s with the same error, wherever it stopped before', (_name, rows) => {
+    const artifact = artifactOf(rows)
+    let expected: unknown
+    try { assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES) } catch (error: unknown) { expected = error }
+    expect(expected).toBeInstanceOf(Error)
+    for (let split = 0; split <= rows.length; split++) expect(() => foldAt(artifact, split)).toThrow((expected as Error).message)
+  })
+
+  it('is uncertain about a compaction that an ancestor abandoned until it knows every event', () => {
+    const abandoned = [row('compaction/start', { compactionId: 'old', turn: null }), row('session/end-seed', { inherited: true }), ...begin()]
+    const artifact = artifactOf(abandoned, 1)
+    expect(foldAt(artifact, 0).isUncertain).toBe(true)
+    const crossing = artifactOf([row('compaction/start', { compactionId: 'old', turn: null }), ...begin(), ...end(), row('session/end-seed', { inherited: true })], 5)
+    expect(() => foldAt(crossing, 0)).toThrow('crosses an open compaction')
+    const informed = new V4RelationshipFold(crossing, KNOWN_SESSION_EVENT_TYPES, { isComplete: true })
+    expect(() => { for (const event of crossing.events) informed.accept(event) }).not.toThrow()
+    expect(() => { assertReleasedV4Relationships(crossing, KNOWN_SESSION_EVENT_TYPES) }).not.toThrow()
   })
 })

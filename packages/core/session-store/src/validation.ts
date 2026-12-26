@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-session-store/validation
  */
 
-import { checkSessionLog, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { checkSessionLog, isPagedEvents, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionMessageProjection, SessionSeedEventState, SurfaceTransitionValidator } from '@deepseek-ai/dsh-session'
 import { SurfaceManager } from './surface.ts'
 
@@ -45,6 +45,19 @@ export function replaySurfaceEvents(
 }
 
 /**
+ * Fold a log that `surface` already reads, starting after its stored checkpoint.
+ * @param surface - surface over the complete log.
+ * @throws like {@link replaySurfaceEvents} on the first invalid surface transition.
+ */
+export function foldStoredSurface(surface: SurfaceManager): void {
+  try {
+    void surface.nodes
+  } catch (error: unknown) {
+    throw /* plain-error: Callers classify an invalid log. */ new Error(`invalid seed event: ${error instanceof Error ? error.message : 'invalid surface metadata'}`, { cause: error })
+  }
+}
+
+/**
  * Validate a header and event log without constructing a Session. It runs the
  * two stages Session construction runs: first the structural checks on the
  * header, event envelopes, sequences, and inherited cut, then surface replay
@@ -70,6 +83,10 @@ export function validateSessionLog(
   projections: readonly SessionMessageProjection[] = [],
 ): void {
   const checked = checkSessionLog(header.id, header, events, inheritedEventCount, eventState ?? 'snapshot')
+  if (isPagedEvents(checked.events)) {
+    foldStoredSurface(new SurfaceManager(checked.events, SessionLogOffset(0), projections))
+    return
+  }
   const log: SessionEvent[] = []
   replaySurfaceEvents(checked.events, log, new SurfaceManager(log, SessionLogOffset(0), projections))
 }

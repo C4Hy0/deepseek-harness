@@ -4,7 +4,8 @@ import { isAbsolute } from 'node:path'
 import { SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
 import { assertV4DeveloperData } from './developer.ts'
-import { assertV4LifecycleRelationships } from './relationships.ts'
+import { assertV4LifecycleRelationships, foldV4Lifecycle } from './relationships.ts'
+import type { V4LifecycleFold } from './relationships.ts'
 import { assertV4MessageSources } from './message-sources.ts'
 import { catalogFact } from './facts.ts'
 import { assertV4RetiredSyntax } from './retired-syntax.ts'
@@ -42,6 +43,28 @@ export function assertReleasedV4Header(header: unknown): void {
 }
 
 /**
+ * Validate one event of a transformed artifact by itself.
+ * @param event - event at `index`.
+ * @param index - position in the artifact.
+ * @param knownEventTypes - event types understood by the installed Session package.
+ * @returns whether the event marks an inherited cut.
+ */
+export function assertTransformedV4Event(event: SessionFormatEvent, index: number, knownEventTypes: ReadonlySet<string>): boolean {
+  if (!knownEventTypes.has(event.type) && event['ignorable'] !== true) {
+    throw new SessionFormatUnsupportedMigrationError(
+      `format v4 contains unknown event type ${JSON.stringify(event.type)} at seq ${index}`,
+    )
+  }
+  if (event.seq !== index) throw new SessionFormatError(`format v4 event ${index} is not dense`)
+  if (!knownEventTypes.has(event.type)) return false
+  assertV4RetiredSyntax(event)
+  assertV4SystemMessageFields(event)
+  assertV4ToolResultMessage(event)
+  assertV4ForkResult(event)
+  return event.type === 'session/end-seed' && isSessionFormatJsonObject(event.data) && event.data['inherited'] === true
+}
+
+/**
  * Validate V4 inheritance, vocabulary, native message admission, and
  * lifecycle, compaction, tool, retry, title, command, catalog, and delivery ownership.
  * Installed Session restoration owns common event envelopes and message acceptance.
@@ -56,19 +79,7 @@ export function restoreReleasedV4Artifact(artifact: SessionFormatArtifact, known
   if (!artifact.header.isSeeded && cut !== 0) throw new SessionFormatError('unseeded format v4 Session has inherited events')
   let lastInheritedMarker: number | undefined
   for (const [index, event] of artifact.events.entries()) {
-    if (!knownEventTypes.has(event.type) && event['ignorable'] !== true) {
-      throw new SessionFormatUnsupportedMigrationError(
-        `format v4 contains unknown event type ${JSON.stringify(event.type)} at seq ${index}`,
-      )
-    }
-    if (event.seq !== index) throw new SessionFormatError(`format v4 event ${index} is not dense`)
-    if (!knownEventTypes.has(event.type)) continue
-    assertV4RetiredSyntax(event)
-    assertV4SystemMessageFields(event)
-    assertV4ToolResultMessage(event)
-    assertV4ForkResult(event)
-    if (event.type === 'session/end-seed' && isSessionFormatJsonObject(event.data)
-      && event.data['inherited'] === true) lastInheritedMarker = index
+    if (assertTransformedV4Event(event, index, knownEventTypes)) lastInheritedMarker = index
   }
   if (artifact.header.isSeeded && lastInheritedMarker !== cut) {
     throw new SessionFormatError('format v4 seeded header disagrees with its last inherited end-seed marker')
@@ -99,6 +110,36 @@ export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersi
   return id
 }
 
+/** Children the catalog events of one log have named. */
+interface CatalogChildren {
+  readonly ids: Set<string>
+  readonly names: Set<string>
+}
+
+/** Validate the fields of one known event, and add the child it names to `children`. */
+function assertV4EventFacts(event: SessionFormatEvent, artifact: SessionFormatArtifact, children: CatalogChildren): void {
+  const { ids, names } = children
+  assertV4DeveloperData(event)
+  assertV4MessageSources(event)
+  const deliveryId = validateDeliveryAccepted(event, 4)
+  if (deliveryId !== undefined
+    && event.seq >= artifact.inheritedEventCount
+    && deliveryId !== artifact.header.id) {
+    throw new SessionFormatError('current-generation delivery marker names the wrong Session')
+  }
+  if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
+    const fact = nativeCatalogFact(event.data)
+    const id = fact['childId'] as string
+    if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
+    ids.add(id)
+    // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
+    if (fact['name'] === undefined) return
+    const name = fact['name'] as string
+    if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
+    names.add(name)
+  }
+}
+
 /**
  * Validate native developer fields, message sources, lifecycle, catalog, and delivery
  * relationships without changing event vocabulary or tail recovery.
@@ -108,29 +149,9 @@ export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersi
  * @param knownEventTypes - installed event types whose payloads this reader interprets.
  */
 export function assertReleasedV4Relationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
-  const ids = new Set<string>()
-  const names = new Set<string>()
+  const children = { ids: new Set<string>(), names: new Set<string>() }
   for (const event of artifact.events) {
-    if (!knownEventTypes.has(event.type)) continue
-    assertV4DeveloperData(event)
-    assertV4MessageSources(event)
-    const deliveryId = validateDeliveryAccepted(event, 4)
-    if (deliveryId !== undefined
-      && event.seq >= artifact.inheritedEventCount
-      && deliveryId !== artifact.header.id) {
-      throw new SessionFormatError('current-generation delivery marker names the wrong Session')
-    }
-    if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
-      const fact = nativeCatalogFact(event.data)
-      const id = fact['childId'] as string
-      if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
-      ids.add(id)
-      // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
-      if (fact['name'] === undefined) continue
-      const name = fact['name'] as string
-      if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
-      names.add(name)
-    }
+    if (knownEventTypes.has(event.type)) assertV4EventFacts(event, artifact, children)
   }
   assertV4LifecycleRelationships(artifact, knownEventTypes)
 }
@@ -154,4 +175,57 @@ function nativeCatalogFact(value: SessionFormatJsonValue): SessionFormatJsonObje
   }
   sessionFormatCount(value['childCreatedAt'], 'catalog child creation time')
   return value
+}
+
+/** State of a {@link V4RelationshipFold} after some event; plain data, Maps, and Sets that `node:v8` can serialize. */
+export interface V4RelationshipState {
+  readonly lifecycle: Readonly<Record<string, unknown>>
+  readonly children: { readonly ids: Set<string>; readonly names: Set<string> }
+}
+
+/**
+ * {@link assertReleasedV4Relationships} for events that arrive one at a time. It can stop after any event and continue
+ * from there later. Which compactions an end-seed marker abandoned is known only after that marker, so without
+ * `isComplete` the fold treats every compaction as one that ends; see {@link isUncertain}.
+ */
+export class V4RelationshipFold {
+  /** Whether an end-seed marker abandoned a compaction, so that a failure may be wrong; fold again with `isComplete`. */
+  isUncertain = false
+  private readonly lifecycle: V4LifecycleFold
+  private readonly children: CatalogChildren
+
+  /**
+   * @param artifact - header, inherited cut, and events; a fold reads earlier events from `events`, which may grow.
+   * @param knownEventTypes - installed event types whose payloads this reader interprets.
+   * @param options.isComplete - whether `artifact.events` already holds every event.
+   * @param options.state - state to continue from, which this fold then owns.
+   */
+  constructor(
+    private readonly artifact: SessionFormatArtifact,
+    private readonly knownEventTypes: ReadonlySet<string>,
+    options: { readonly isComplete?: boolean; readonly state?: V4RelationshipState | undefined } = {},
+  ) {
+    this.lifecycle = foldV4Lifecycle(artifact, knownEventTypes, options.isComplete === true, options.state?.lifecycle)
+    this.children = options.state?.children ?? { ids: new Set(), names: new Set() }
+  }
+
+  /**
+   * Check the next event.
+   * @param event - event that follows the previous one and is present in the artifact.
+   * @throws like {@link assertReleasedV4Relationships}, although for a log with several faults possibly another one first.
+   */
+  accept(event: SessionFormatEvent): void {
+    if (!this.knownEventTypes.has(event.type)) return
+    if (event.type === 'session/end-seed' && this.lifecycle.isCompacting) this.isUncertain = true
+    assertV4EventFacts(event, this.artifact, this.children)
+    this.lifecycle.accept(event)
+  }
+
+  /**
+   * Describe where the checks are.
+   * @returns the state after the last accepted event; later events change it.
+   */
+  state(): V4RelationshipState {
+    return { lifecycle: this.lifecycle.state(), children: this.children }
+  }
 }

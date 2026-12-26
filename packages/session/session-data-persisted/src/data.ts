@@ -89,7 +89,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
    */
   override async fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData> {
     // The child's log continues the stored history, so it needs the content this data no longer holds.
-    const complete = this.reduction === undefined
+    const complete = this.reduction === undefined || this.reduction.historyStart === 0
       ? [] : await this.persistence.readCompleteEvents(this.header.id, this.reduction.historyStart, options.signal)
     const { header, options: creation } = buildForkCreation(this, childId, options, complete)
     return await this.service.create(header, creation)
@@ -101,11 +101,11 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
 
   private async readHistoryAgain(): Promise<void> {
     const { reduction } = this
-    if (reduction === undefined) return
+    if (reduction === undefined || reduction.historyStart === 0) return
     const complete = await this.persistence.readCompleteEvents(this.header.id, reduction.historyStart)
     // A reduction that replaced this one meanwhile owns the events now.
     if (this.reduction !== reduction) return
-    this.substituteEvents(complete, undefined)
+    this.replaceHistory(complete, undefined)
     this.persistence.announceHistory(this.header.id)
   }
 

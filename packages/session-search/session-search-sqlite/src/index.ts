@@ -12,6 +12,7 @@ import { performance } from 'node:perf_hooks'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { errorMessage } from '@deepseek-ai/dsh-error'
+import type {} from '@deepseek-ai/dsh-session-data'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import SessionSearchService, {
   SESSION_SEARCH_FIELDS,
@@ -247,6 +248,7 @@ export class SqliteSessionSearch extends SessionSearchService {
       child.on('session/event', (session, event) => { if (!this.closed) source.observe(session, event) })
       child.on('session/disposed', (session) => { source.disposed(session) })
       child.on('session-persistence/flush', (sessionIds) => { if (!this.closed) source.flushed(sessionIds) })
+      child.on('session-data/history-changed', (sessionId) => { if (!this.closed) source.historyChanged(sessionId) })
       // Warmup waits for this binding: the service may start before persistence is mounted.
       if (this.resolved.warmup && !this.closed) this.scheduleBackground('warmup', this.resolved.warmupDelayMs)
       child.effect(() => () => {

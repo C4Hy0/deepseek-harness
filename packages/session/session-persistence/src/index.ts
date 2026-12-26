@@ -29,7 +29,6 @@ export {
   SessionAlreadyExistsError,
   SessionAlreadyOwnedError,
   SessionFormatUnsupportedError,
-  SessionLogTooLargeError,
   SessionHandleClosedError,
   SessionOwnershipLostError,
   SessionPersistenceCorruptionError,
@@ -39,9 +38,10 @@ export {
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'
 export type {
-  DecodedLogLimit, ReducedSessionLog, ReducibleSessionLog, SavedReducedLog, SessionLogReducer, SessionLogReducerRegistration,
-  StoredLogPosition, StreamedSessionLog,
+  AnalyzedSessionLog, PreparedSessionLog, PrepareSessionLogOptions, SessionLogAnalysis, SessionLogMemory, SessionLogPlan, SessionLogReducer,
+  SessionLogReducerRegistration,
 } from './reducer.ts'
+export { SESSION_COPY_NO_SPACE } from './reducer.ts'
 export {
   SESSION_FORK_INHERITED_COUNT_MISMATCH,
   assertContiguous,

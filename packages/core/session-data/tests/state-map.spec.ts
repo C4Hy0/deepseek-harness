@@ -229,6 +229,34 @@ describe('states over a reduced log', () => {
     expect(Object.keys(selected.snapshot().states)).toEqual(['test/count'])
   })
 
+  it('skip events a state declares irrelevant only in long folds, with the same result', async () => {
+    const ctx = await memoryContext()
+    const apply = vi.fn((sum: number, event: SessionEvent) => event.type === 'turn/start' ? sum + event.data.turn : sum)
+    const eventTypes = new Set(['turn/start'])
+    const data = replay(ctx, 'typed', 300, {})
+    const failing = { ...summing, key: 'test/typed-failing', eventTypes, apply: (sum: number, event: SessionEvent) => {
+      if (event.seq === 280) throw new Error('cannot fold')
+      return sum + 1
+    } }
+    // States registered later fold the whole log at once.
+    for (const state of [summing, { ...summing, key: 'test/typed', apply, eventTypes }, failing]) await ctx.sessionData.register(state)
+    expect(data.getState('test/typed')).toMatchObject({ value: data.getState('test/sum')?.value, meta: { seq: 299, error: false } })
+    expect(data.getState('test/typed-failing')).toMatchObject({ value: 280, meta: { seq: 279, error: true } })
+    data.append([turnStart(300)])
+    expect(data.getState('test/typed')?.value).toBe(data.getState('test/sum')?.value)
+  })
+
+  it('continue a fold over supplied events from stored values', async () => {
+    const ctx = await memoryContext()
+    for (const state of [summing, counting('test/count')]) await ctx.sessionData.register(state)
+    const data = replay(ctx, 'continued', 5, {})
+    const rows = { 'test/sum': { ver: 1, seq: SessionSeq(2), val: 6 } }
+    const fold = ctx.sessionData.createStateFold(data.header, data.inheritedEventCount, undefined, rows)
+    expect(fold.snapshot().meta['test/sum']).toMatchObject({ seq: 2 })
+    for (const event of await data.readEvents()) fold.apply(event)
+    expect(fold.snapshot().states).toEqual(data.getStates().states)
+  })
+
   it('report a storage failure as the failure of the state, not of the other states', async () => {
     const ctx = await memoryContext()
     await ctx.sessionData.register(summing)
@@ -244,7 +272,7 @@ describe('states over a reduced log', () => {
     await ctx.sessionData.register(summing)
     const data = replay(ctx, 'live', 5, {})
     expect(data.getState('test/sum')?.value).toBe(15)
-    data.substituteEvents?.([{ ...turnStart(0), data: { turn: 0 } } as SessionEvent], {
+    data.replaceHistory?.([{ ...turnStart(0), data: { turn: 0 } } as SessionEvent], {
       historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {},
     })
     data.append([turnStart(5)])

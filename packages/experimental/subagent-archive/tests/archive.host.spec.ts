@@ -64,7 +64,7 @@ async function boot(root: string, { archive = true, resume = false } = {}) {
   const resolveAgent = vi.fn(async (id: SessionId) => ({ agent: await resumeAgent(id) }))
   ctx.provide('sessionController', { resolveAgent } as never)
   const plugin = archive ? await ctx.plugin(SubagentArchive) : undefined
-  const parent = resume ? await resumeAgent(PARENT) : await ctx.agentLoop.create(PARENT, agentOptions)
+  const parent = resume ? await resumeAgent(PARENT) : (await ctx.agents.create({ sessionId: PARENT, agentOptions })).agent
   ctx.on('agent/pre-step', async ({ agent }, next) => agent === parent ? { kind: 'reject' } : next())
   return { ctx, parent, plugin, resolveAgent }
 }

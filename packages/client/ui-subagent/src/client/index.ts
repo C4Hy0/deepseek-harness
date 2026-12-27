@@ -6,7 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { IconAgentsOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SubagentHeaderLineage } from './SubagentHeaderLineage.tsx'
-import { subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
+import { listedEntries, subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
 import { SubagentRowActions, type SubagentRowActionsInjected } from './SubagentRowActions.tsx'
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
@@ -133,7 +133,8 @@ export function apply(ctx: ClientContext): void {
       await ctx.sessions.refreshProjections(parentSessionId)
       const parent = ctx.sessions.list.getSnapshot().projectionsBySession[parentSessionId]
       if (parent?.state !== 'ready') return
-      for (const entry of parent.values.subagentCatalog ?? []) {
+      // Archived subagents have no row, so their logs are not read.
+      for (const entry of listedEntries(parent.values) ?? []) {
         if (entry.mode === 'external') continue
         const state = ctx.sessions.list.getSnapshot()
         if (state.byId[entry.id]?.formatStatus === 'migration-required'

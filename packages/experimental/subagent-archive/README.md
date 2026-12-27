@@ -34,7 +34,7 @@ The bundle inserts one row, which an explicit composition can also mount:
 
 ### What archiving does
 
-- The subagent, and with it every subagent it created, leaves the Session panel, the breadcrumb tree, and `list_agents`. Its Session and stored log are not changed.
+- The subagent, and with it every subagent it created, leaves the Session panel, the breadcrumb tree, and `list_agents`. Its Session and stored log are not changed, and opening its parent or listing the parent's subagents does not read that log.
 - Messages, prompts, and model selection for it are refused with a message that it is archived.
 - Its name is free. The next subagent that requests the name gets it.
 

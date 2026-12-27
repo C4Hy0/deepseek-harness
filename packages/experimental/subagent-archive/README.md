@@ -63,6 +63,8 @@ The tools never open a Session. When the creator of a deeper subagent is inactiv
 
 Both answer `subagentArchive/not-found` when the parent's catalog holds no such subagent, and change nothing when the subagent is already in the requested state.
 
+Host plugins can ask `ctx.subagentArchive.isArchivedSubagent(id)` whether a subagent, or one of its creators, is archived. It opens no Agent. [Sparse Session](../sparse-session/README.md) uses it to skip archived subagents when it prepares stored Sessions.
+
 -----
 
 <a id="understand-the-implementation"></a>

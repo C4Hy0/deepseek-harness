@@ -34,7 +34,7 @@ kind: "package-bundle"
     directory: !!js dshHomePath('cache', 'sparse-session')
 ```
 
-插件注入 `sessionData`、`sessionPersistence` 和 `sessions`，并在挂载了 `workspaceRegistry` 服务时读取其归档。它要求持久化后端支持[日志精简](../../session/session-persistence/README.zh.md#reduce-logs)，随附的 JSONL 后端支持。使用其他后端时，它记录一条警告，所有 Session 保持完整。
+插件注入 `sessionData`、`sessionPersistence` 和 `sessions`，在挂载了 `workspaceRegistry` 服务时读取其归档，并在 [Subagent Archive](../subagent-archive/README.zh.md) bundle 启用时向它查询哪些子智能体已归档。它要求持久化后端支持[日志精简](../../session/session-persistence/README.zh.md#reduce-logs)，随附的 JSONL 后端支持。使用其他后端时，它记录一条警告，所有 Session 保持完整。
 
 ### 配置
 
@@ -92,6 +92,8 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时请
 ### 在后台准备
 
 启用之后以及每次启动时，此 bundle 会为所有已存储的 Session 生成副本，从最新的开始，[归档](../../workspace/workspace/README.zh.md)中的除外。它还会准备离开归档的 Session，以及关闭时存储了较多新内容的 Session。已与日志相符的副本会保留。
+
+启用 [Subagent Archive](../subagent-archive/README.zh.md) 时，准备过程还会跳过已归档的子智能体及其创建的子智能体，且不读取它们的日志。轮到某个等待中的 Session 时会再查询一次。没有该插件时，任何子智能体都不算已归档，全部都会准备。
 
 一次只准备一个 Session，每段工作约 8 ms，中间有停顿，使 Host 保持响应。准备过程不取得写所有权，只读取当时已存储的内容，因此 Agent 或其他进程正在写入的 Session 既不会被阻塞，也不会被改变。如果用户在 Web UI 中打开一个 Session，它会排到仍在等待的 Session 之前；如果它已经在准备，打开操作会直接使用其结果。空闲内存少于 256 MiB 时准备会等待；在剩余磁盘空间将少于 2 GiB 之前，准备会停止并记录警告。无法读取的 Session 会尝试两次，记录到日志后跳过。Host 日志会说明准备了多少个 Session。
 
@@ -185,7 +187,8 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时请
 - **没有副本时打开更慢** —— 大日志会先经过校验并写入副本，耗时约为不使用 bundle 时的三到六倍。
 - **副本占用磁盘空间** —— 合计约等于从未压缩过的 Session 的已存储日志。
 - **准备过程占用处理器时间** —— 在每个 Session 都有副本之前约占一个核心的 40%，关闭再启用 bundle 之后会重新进行。
-- **不准备已归档的 Session** —— 它们像任何没有副本的 Session 一样打开。
+- **不准备已归档的 Session 和子智能体** —— 它们像任何没有副本的 Session 一样打开，归档前已生成的副本会保留。恢复的子智能体会在下次于 Web UI 中打开时或下次启动时准备。
+- **查询已归档的子智能体可能为其创建者生成副本** —— 当没有缓存状态能说明某个子智能体是否已归档时，会读取其创建者的日志，即使创建者位于 Session 归档中，也会保存它的副本。
 - **最大的事件和上下文留在内存中** —— 事件作为整体读取，Agent 会保留它发送的消息。
 - **恢复运行时统计 token 会阻塞事件循环** —— 持续时间等于读取上下文中消息所需的时间；不使用 bundle 时，同样的工作在完整解码之后进行。
 - **新状态可能阻塞一次事件循环** —— 在副本生成之后注册的状态，或没有版本且其值依赖已移除内容的状态，会在首次读取时从已存储日志同步折叠。首次恢复压缩过的 Session 时，这也包括只有运行中的 Agent 才注册的状态。

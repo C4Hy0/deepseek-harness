@@ -10,6 +10,7 @@
   "references": [
     { "path": "../../../vendor/cordis" },
     { "path": "../../../vendor/schemastery" },
+    { "path": "../../api/session-controller/tsconfig.host.json" },
     { "path": "../../core/session" },
     { "path": "../../core/session-data" },
     { "path": "../../session/session-persistence" },

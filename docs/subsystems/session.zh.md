@@ -1814,6 +1814,25 @@ Types: [SessionId](core.zh.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
 
+<a id="api-sessionopened--emit"></a>
+
+#### `api-session/opened` — emit
+
+A Web client opened a Session's history stream to show it.
+
+```ts cordis-catalog
+/**
+ * A Web client opened a Session's history stream to show it.
+ * @mode emit
+ * @param sessionId - addressed Session identity.
+ */
+'api-session/opened'(sessionId: SessionId): void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
 <a id="api-sessionremoved--emit"></a>
 
 #### `api-session/removed` — emit

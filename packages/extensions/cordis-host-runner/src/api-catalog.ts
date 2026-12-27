@@ -7082,6 +7082,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'message', description: 'user-safe failure chain.' }],
   },
   {
+    name: 'api-session/opened',
+    mode: 'emit',
+    signature: '\'api-session/opened\'(sessionId: SessionId): void',
+    summary: 'A Web client opened a Session\'s history stream to show it.',
+    description: 'A Web client opened a Session\'s history stream to show it.',
+    parameters: [{ name: 'sessionId', description: 'addressed Session identity.' }],
+  },
+  {
     name: 'api-session/removed',
     mode: 'emit',
     signature: '\'api-session/removed\'(sessionId: SessionId): void',

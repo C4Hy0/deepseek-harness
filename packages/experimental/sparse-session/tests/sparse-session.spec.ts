@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
@@ -21,6 +21,7 @@ import type { SessionLogMemory } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SqliteSessionQuery from '@deepseek-ai/dsh-session-query-sqlite'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import SubagentArchive from '@deepseek-ai/dsh-subagent-archive'
 import * as ForkSubagents from '@deepseek-ai/dsh-subagent-fork-in-process'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
@@ -551,6 +552,120 @@ describe('background preparation', () => {
       get archivedSessionIds(): readonly SessionId[] { return archivedSessionIds }
     })
   }
+
+  /** A stored parent with one archived subagent, its child, and one unarchived subagent. */
+  async function archivedTree(root: string): Promise<Record<'parent' | 'archived' | 'nested' | 'kept', SessionId>> {
+    const { ctx } = await boot(root, { sparse: false })
+    ctx.provide('sessionController', { resolveAgent: vi.fn() } as never)
+    await ctx.plugin(SubagentArchive)
+    const addTurn = (session: Session, text: string): void => {
+      session.append('turn/start', { turn: 1 })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    }
+    const parent = await createLiveSession(ctx, { id: SessionId('tree-parent') })
+    const archived = await createLiveSession(ctx, {
+      id: SessionId('tree-archived'),
+      meta: { origin: 'subagent', parentSession: parent.id, delegationDepth: 1 },
+    })
+    const nested = await createLiveSession(ctx, {
+      id: SessionId('tree-nested'),
+      meta: { origin: 'subagent', parentSession: archived.id, delegationDepth: 2 },
+    })
+    const kept = await createLiveSession(ctx, {
+      id: SessionId('tree-kept'),
+      meta: { origin: 'subagent', parentSession: parent.id, delegationDepth: 1 },
+    })
+    for (const [session, text] of [[parent, 'parent prompt'], [archived, 'archived prompt'], [nested, 'nested prompt'], [kept, 'kept prompt']] as const) {
+      addTurn(session, text)
+    }
+    parent.append('subagent/catalog', {
+      version: 3, childId: archived.id, childCreatedAt: archived.header.createdAt, mode: 'continuable', label: 'archived', name: 'archived',
+    })
+    parent.append('subagent/catalog', {
+      version: 3, childId: kept.id, childCreatedAt: kept.header.createdAt, mode: 'continuable', label: 'kept', name: 'kept',
+    })
+    archived.append('subagent/catalog', {
+      version: 3, childId: nested.id, childCreatedAt: nested.header.createdAt, mode: 'continuable', label: 'nested', name: 'nested',
+    })
+    await ctx.subagentArchive.archiveChild(parent, archived.id)
+    await ctx.fiber.dispose()
+    return { parent: parent.id, archived: archived.id, nested: nested.id, kept: kept.id }
+  }
+
+  /** Record the Sessions whose background copies were requested, and those whose logs the reducer analyzed. */
+  function recordPreparation(ctx: Context): { prepared: SessionId[]; analyzed: Set<SessionId> } {
+    const prepared: SessionId[] = []
+    const analyzed = new Set<SessionId>()
+    const original = ctx.sessionPersistence.registerLogReducer.bind(ctx.sessionPersistence)
+    vi.spyOn(ctx.sessionPersistence, 'registerLogReducer').mockImplementation((reducer) => {
+      const registration = original({
+        ...reducer,
+        analyze(header, inheritedEventCount, base) {
+          analyzed.add(header.id)
+          return reducer.analyze(header, inheritedEventCount, base)
+        },
+      })
+      if (registration === undefined) throw new Error('JSONL persistence registers a reducer')
+      return {
+        ...registration,
+        async prepare(id, options) {
+          prepared.push(id)
+          return registration.prepare(id, options)
+        },
+      }
+    })
+    return { prepared, analyzed }
+  }
+
+  it('makes no copies of archived subagents or the subagents they created, and does not read their logs', async () => {
+    const root = await temporaryRoot()
+    const ids = await archivedTree(root)
+    const { ctx } = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('late answer')]) })
+    const resolveAgent = vi.fn()
+    ctx.provide('sessionController', { resolveAgent } as never)
+    await ctx.plugin(SubagentArchive)
+    const { prepared, analyzed } = recordPreparation(ctx)
+    const messages: string[] = []
+    vi.spyOn(ctx.logger, 'info').mockImplementation((message: string) => { messages.push(message) })
+    await mountSparse(ctx, root)
+    // Reading a creator's state can save its copy first, so how many were already ready is not fixed.
+    await vi.waitFor(() => {
+      expect(messages).toContainEqual(expect.stringMatching(/sessions prepared in [\d.]+ s, \d were ready, 0 failed$/u))
+    })
+    expect(messages[0]).toContain('preparing 2 stored sessions')
+    await copied(root, 2)
+    expect(prepared.toSorted()).toEqual([ids.parent, ids.kept].toSorted())
+    expect(analyzed).toEqual(new Set([ids.parent, ids.kept]))
+
+    // A Web open of an archived subagent is checked again when its turn comes.
+    const lateId = SessionId('tree-late')
+    const late = await ctx.agents.create({ sessionId: lateId, agentOptions })
+    await prompt(late.agent, 'late prompt')
+    ctx.emit('api-session/opened', ids.archived)
+    await late.dispose()
+    await copied(root, 3)
+    expect(prepared.toSorted()).toEqual([ids.parent, ids.kept, lateId].toSorted())
+    expect(analyzed).toEqual(new Set([ids.parent, ids.kept, lateId]))
+    expect(resolveAgent).not.toHaveBeenCalled()
+  })
+
+  it('prepares archived subagents when the Subagent Archive plugin is not available', async () => {
+    const root = await temporaryRoot()
+    const ids = await archivedTree(root)
+    const { ctx } = await boot(root, { sparse: false })
+    const { prepared } = recordPreparation(ctx)
+    const messages: string[] = []
+    vi.spyOn(ctx.logger, 'info').mockImplementation((message: string) => { messages.push(message) })
+    await mountSparse(ctx, root)
+    await copied(root, 4)
+    await vi.waitFor(() => {
+      expect(messages).toContainEqual(expect.stringMatching(/^sparse-session: 4 sessions prepared in /u))
+    })
+    expect(prepared.toSorted()).toEqual([ids.parent, ids.archived, ids.nested, ids.kept].toSorted())
+  })
 
   it('makes copies of stored Sessions but not of archived ones, says so, and opens use them', async () => {
     const root = await temporaryRoot()

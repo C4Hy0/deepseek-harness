@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { SESSION_COPY_NO_SPACE } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionLogReducerRegistration } from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-subagent-archive'
 import type { MemoryBudget } from './memory.ts'
 
 /** Milliseconds between two Sessions, and between two looks at memory that is short. */
@@ -45,8 +46,13 @@ export class BackgroundPreparation {
     try {
       const stored = await this.ctx.sessionPersistence.list({ signal })
       await this.registration.prune(stored.map(({ header }) => header.id))
-      const ids = stored.toSorted((left, right) => right.header.createdAt - left.header.createdAt).map(({ header }) => header.id)
-        .filter(id => !this.isArchived(id))
+      const ids: SessionId[] = []
+      for (const { header } of stored.toSorted((left, right) => right.header.createdAt - left.header.createdAt)) {
+        if (this.isArchived(header.id)) continue
+        // The Subagent Archive plugin owns archived-subagent state. Without that service, every subagent is prepared.
+        if (header.origin === 'subagent' && await this.isArchivedSubagent(header.id)) continue
+        ids.push(header.id)
+      }
       // A Session that a Web open already started keeps its place at the front.
       for (const id of ids) { if (id !== this.current) this.enqueue(id) }
       if (ids.length > 0) this.ctx.logger.info(`sparse-session: preparing ${String(ids.length)} stored sessions in the background`)
@@ -116,8 +122,9 @@ export class BackgroundPreparation {
         this.waiting.delete(id)
         this.current = id
         try {
-          // A Session may be archived while it waits.
+          // A Session or subagent may be archived while it waits.
           if (this.isArchived(id)) continue
+          if (await this.isArchivedSubagent(id)) continue
           while (!this.memory.hasRoom) await sleep(SHORTAGE_MS, undefined, { signal, ref: false })
           try {
             const prepared = await this.registration.prepare(id, { signal, isBackground: true })
@@ -157,6 +164,12 @@ export class BackgroundPreparation {
 
   private isArchived(id: SessionId): boolean {
     return this.ctx.get('workspaceRegistry')?.archivedSessionIds.includes(id) === true
+  }
+
+  /** Whether the Subagent Archive plugin reports this Session as an archived subagent. */
+  private async isArchivedSubagent(id: SessionId): Promise<boolean> {
+    const archive = this.ctx.get('subagentArchive')
+    return archive !== undefined && await archive.isArchivedSubagent(id, this.stopped.signal)
   }
 
   /** Put one Session at the end of the waiting list unless it is already there. */

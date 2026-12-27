@@ -7,10 +7,14 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-session-query'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
-import type { SubagentCatalogEntry, SubagentErrorCode } from '@deepseek-ai/dsh-subagent'
+import type {
+  SubagentCatalogEntry, SubagentCatalogPresentation, SubagentErrorCode,
+} from '@deepseek-ai/dsh-subagent'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { SubagentArchiveError } from './error.ts'
 import { subagentArchiveProjection } from './projection.ts'
@@ -31,6 +35,8 @@ declare module '@deepseek-ai/cordis' {
 /** Host half of subagent archiving. */
 export default class SubagentArchive extends TypertRemoteService {
   static inject = ['sessions', 'sessionProjections', 'sessionController', 'subagents']
+
+  private static readonly PRESENTATION_KEYS = ['subagentCatalogPresentation'] as const
 
   private presentation: ProjectionHandle<SubagentArchiveState> | undefined
 
@@ -85,6 +91,37 @@ export default class SubagentArchive extends TypertRemoteService {
   }
 
   /**
+   * Report whether a subagent is archived, including through an archived creator. The check reads each creator's state
+   * from the live Session, the projection cache, or a read-only observation of its log, without opening an Agent. It
+   * starts at the topmost creator, so it never reads the log of an archived subagent. A Session that is not a
+   * subagent, or whose state cannot be read, is reported as not archived.
+   * @param subagentId - Session to check.
+   * @param signal - cancellation for stored reads.
+   * @returns whether the subagent, or one of its creators, is archived.
+   */
+  async isArchivedSubagent(subagentId: SessionId, signal?: AbortSignal): Promise<boolean> {
+    try {
+      signal?.throwIfAborted()
+      const links: { creator: SessionHeader; childId: SessionId }[] = []
+      let header = await this.headerOf(subagentId, signal)
+      const visited = new Set<SessionId>()
+      while (header?.origin === 'subagent' && header.parentSession !== undefined && !visited.has(header.id)) {
+        visited.add(header.id)
+        const creator = await this.headerOf(header.parentSession, signal)
+        if (creator !== undefined) links.push({ creator, childId: header.id })
+        header = creator
+      }
+      for (const { creator, childId } of links.reverse()) {
+        if ((await this.presentationOf(creator, signal))?.archived.includes(childId) === true) return true
+      }
+      return false
+    } catch (error: unknown) {
+      if (signal?.aborted) throw error
+      return false
+    }
+  }
+
+  /**
    * Archive a subagent of one live Session, as {@link archive} does. Host callers authorize access to the Session
    * themselves.
    * @param parent - live Session whose catalog holds the subagent.
@@ -135,6 +172,31 @@ export default class SubagentArchive extends TypertRemoteService {
 
   private stateOf(parent: Session): Pick<SubagentArchiveState, 'archived' | 'names'> {
     return this.presentation?.stateOf(parent) ?? { archived: [], names: {} }
+  }
+
+  private async headerOf(sessionId: SessionId, signal: AbortSignal | undefined): Promise<SessionHeader | undefined> {
+    const live = this.ctx.sessions.get(sessionId)
+    if (live !== undefined) return live.header
+    return (await this.ctx.get('sessionPersistence')?.stat(sessionId, signal === undefined ? {} : { signal }))?.header
+  }
+
+  private async presentationOf(
+    header: SessionHeader, signal: AbortSignal | undefined,
+  ): Promise<SubagentCatalogPresentation | undefined> {
+    const live = this.ctx.sessions.get(header.id)
+    if (live !== undefined) {
+      return this.ctx.sessionProjections.getProjections(live, SubagentArchive.PRESENTATION_KEYS)
+        .values.subagentCatalogPresentation
+    }
+    const cached = this.ctx.sessionProjections.getProjectionsFromCache(header, SubagentArchive.PRESENTATION_KEYS)
+    if (cached?.values.subagentCatalogPresentation !== undefined) return cached.values.subagentCatalogPresentation
+    const query = this.ctx.get('sessionQuery')
+    if (query === undefined) return undefined
+    using observation = await query.observeSession(header.id, {
+      projectionMode: 'all',
+      ...signal === undefined ? {} : { signal },
+    })
+    return observation.projections?.values.subagentCatalogPresentation
   }
 
   private requireChild(parent: Session, childId: SessionId): SubagentCatalogEntry {

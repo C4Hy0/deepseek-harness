@@ -25,6 +25,7 @@ afterEach(async () => {
 
 const signal = new AbortController().signal
 const PARENT = SessionId('parent')
+const agentOptions = { provider: 'mock', model: 'mock' }
 
 /** Answers at once, except to an agent whose task contains `hang`, whose turn stays open until it is cancelled. */
 class Replies extends MockAdapter {
@@ -47,23 +48,28 @@ async function temporaryRoot(): Promise<string> {
   return root
 }
 
-/** One Host over `root`. Without the plugin it is what a release that does not know the plugin does. */
-async function boot(root: string, { archive = true, resume = false } = {}) {
+/** Session services over `root`, optionally without the archive plugin or session query. */
+async function host(root: string, { archive = true, query = true } = {}) {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
   await ctx.plugin(JsonlPersistence, { root })
   await ctx.plugin(AgentLoop, {})
-  await ctx.plugin(TestSessionQuery)
+  if (query) await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 8 })
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['mock'], new Replies())
-  const agentOptions = { provider: 'mock', model: 'mock' }
   const resumeAgent = async (id: SessionId): Promise<Agent> => (await ctx.agents.resume({ resumeSessionId: id, agentOptions })).agent
   const resolveAgent = vi.fn(async (id: SessionId) => ({ agent: await resumeAgent(id) }))
   ctx.provide('sessionController', { resolveAgent } as never)
   const plugin = archive ? await ctx.plugin(SubagentArchive) : undefined
+  return { ctx, plugin, resolveAgent, resumeAgent }
+}
+
+/** One Host over `root` with the parent Session. Without the plugin it is what a release that does not know the plugin does. */
+async function boot(root: string, { archive = true, resume = false } = {}) {
+  const { ctx, plugin, resolveAgent, resumeAgent } = await host(root, { archive })
   const parent = resume ? await resumeAgent(PARENT) : (await ctx.agents.create({ sessionId: PARENT, agentOptions })).agent
   ctx.on('agent/pre-step', async ({ agent }, next) => agent === parent ? { kind: 'reject' } : next())
   return { ctx, parent, plugin, resolveAgent }
@@ -301,5 +307,83 @@ describe('the presentation', () => {
       ['plugin:subagent-archive/archived', {}], ['plugin:subagent-archive/named', { childId: 'x' }], ['plugin:other/archived', { childId: 'x' }],
     ] as const) (fork.append as (type: string, data: unknown, options: unknown) => unknown)(type, data, { ignorable: true })
     expect(view(fork)).toEqual({ archived: [], names: {} })
+  })
+})
+
+describe('archived-subagent state', () => {
+  it('reports an archived subagent and the subagents it created for a live parent', async () => {
+    const host = await boot(await temporaryRoot())
+    const { ctx, parent } = host
+    const worker = await start(host, parent, 'worker')
+    const kept = await start(host, parent, 'kept')
+    expect(await ctx.subagentArchive.isArchivedSubagent(worker.id)).toBe(false)
+    await ctx.subagentArchive.archive(target(worker.id))
+    expect(await ctx.subagentArchive.isArchivedSubagent(worker.id)).toBe(true)
+    expect(await ctx.subagentArchive.isArchivedSubagent(kept.id)).toBe(false)
+    expect(await ctx.subagentArchive.isArchivedSubagent(PARENT)).toBe(false)
+
+    const nested = await createLiveSession(ctx, {
+      id: SessionId('nested-under-archived'),
+      meta: { origin: 'subagent', parentSession: worker.id, delegationDepth: 2 },
+    })
+    expect(await ctx.subagentArchive.isArchivedSubagent(nested.id)).toBe(true)
+    await ctx.subagentArchive.restore(target(worker.id))
+    expect(await ctx.subagentArchive.isArchivedSubagent(worker.id)).toBe(false)
+    expect(await ctx.subagentArchive.isArchivedSubagent(nested.id)).toBe(false)
+  })
+
+  it('reads a stored parent from the projection cache or its log without opening an Agent', async () => {
+    const root = await temporaryRoot()
+    const first = await boot(root)
+    const worker = await start(first, first.parent, 'worker')
+    await first.ctx.subagentArchive.archive(target(worker.id))
+    await first.ctx.fiber.dispose()
+
+    const restarted = await host(root)
+    const cached = vi.spyOn(restarted.ctx.sessionProjections, 'getProjectionsFromCache')
+      .mockReturnValueOnce({
+        asOfSeq: SessionSeq(0), meta: {},
+        values: { subagentCatalogPresentation: { archived: [worker.id], names: {} } },
+      })
+    const observe = vi.spyOn(restarted.ctx.sessionQuery, 'observeSession')
+    expect(await restarted.ctx.subagentArchive.isArchivedSubagent(worker.id)).toBe(true)
+    expect(cached).toHaveBeenCalledWith(expect.objectContaining({ id: PARENT }), ['subagentCatalogPresentation'])
+    expect(observe).not.toHaveBeenCalled()
+    expect(await restarted.ctx.subagentArchive.isArchivedSubagent(worker.id)).toBe(true)
+    expect(observe).toHaveBeenCalledOnce()
+    expect(restarted.resolveAgent).not.toHaveBeenCalled()
+  })
+
+  it('reports no archived state when a stored parent cannot be read, and propagates cancellation', async () => {
+    const root = await temporaryRoot()
+    const first = await boot(root)
+    const worker = await start(first, first.parent, 'worker')
+    await first.ctx.subagentArchive.archive(target(worker.id))
+    await first.ctx.fiber.dispose()
+
+    const restarted = await host(root)
+    vi.spyOn(restarted.ctx.sessionQuery, 'observeSession').mockRejectedValue(new Error('unreadable parent'))
+    await expect(restarted.ctx.subagentArchive.isArchivedSubagent(worker.id)).resolves.toBe(false)
+    vi.spyOn(restarted.ctx.sessionPersistence, 'stat').mockRejectedValueOnce(new Error('disk error'))
+    await expect(restarted.ctx.subagentArchive.isArchivedSubagent(SessionId('unknown'))).resolves.toBe(false)
+    const stopped = new AbortController()
+    stopped.abort(new Error('cancelled'))
+    await expect(restarted.ctx.subagentArchive.isArchivedSubagent(worker.id, stopped.signal)).rejects.toThrow('cancelled')
+
+    const orphan = await createLiveSession(restarted.ctx, {
+      id: SessionId('orphan'), meta: { origin: 'subagent', parentSession: SessionId('missing-parent') },
+    })
+    await expect(restarted.ctx.subagentArchive.isArchivedSubagent(orphan.id)).resolves.toBe(false)
+  })
+
+  it('treats a stored subagent as unarchived when the query service is absent', async () => {
+    const root = await temporaryRoot()
+    const first = await boot(root)
+    const worker = await start(first, first.parent, 'worker')
+    await first.ctx.subagentArchive.archive(target(worker.id))
+    await first.ctx.fiber.dispose()
+
+    const withoutQuery = await host(root, { query: false })
+    await expect(withoutQuery.ctx.subagentArchive.isArchivedSubagent(worker.id)).resolves.toBe(false)
   })
 })

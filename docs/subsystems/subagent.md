@@ -433,6 +433,17 @@ Host half of subagent archiving.
 archivedChildren(parent: Session): readonly SubagentCatalogEntry[]
 
 /**
+ * Report whether a subagent is archived, including through an archived creator. The check reads each creator's state
+ * from the live Session, the projection cache, or a read-only observation of its log, without opening an Agent. It
+ * starts at the topmost creator, so it never reads the log of an archived subagent. A Session that is not a
+ * subagent, or whose state cannot be read, is reported as not archived.
+ * @param subagentId - Session to check.
+ * @param signal - cancellation for stored reads.
+ * @returns whether the subagent, or one of its creators, is archived.
+ */
+async isArchivedSubagent(subagentId: SessionId, signal?: AbortSignal): Promise<boolean>
+
+/**
  * Archive a subagent of one live Session, as {@link archive} does. Host callers authorize access to the Session
  * themselves.
  * @param parent - live Session whose catalog holds the subagent.

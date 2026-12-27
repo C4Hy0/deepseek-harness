@@ -12,6 +12,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { isPagedEvents, isReplacementSurfaceEvent, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionLogReducerRegistration } from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { analyzeLog } from './analysis.ts'
 import { BackgroundPreparation } from './background.ts'
@@ -174,6 +175,7 @@ export function apply(ctx: Context, config: Config): void {
     background.add(session.id)
   })
   ctx.on('session/event', (session, event) => { live.get(session)?.observe(event) })
+  ctx.on('api-session/opened', (sessionId) => { background.prioritize(sessionId) })
   // The Session leaves the archive after the listeners, which is long before its turn comes.
   ctx.on('workspace/session-unarchiving', ({ sessionId }) => { setImmediate(() => { background.add(sessionId) }) })
   for (const session of ctx.sessions.list()) track(session)

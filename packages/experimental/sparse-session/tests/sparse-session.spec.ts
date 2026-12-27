@@ -11,6 +11,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -573,6 +574,10 @@ describe('background preparation', () => {
     }
     expect(await copyTimes(root)).toEqual(prepared)
     expect(await storedLogs(root)).toEqual(before)
+    // A Web open of an archived Session does not prepare it either.
+    ctx.emit('api-session/opened', SessionId('archived'))
+    await new Promise((resolve) => { setTimeout(resolve, 200) })
+    expect(await copyNames(root)).toHaveLength(2)
 
     // A Session that leaves the archive is prepared then.
     await ctx.parallel('workspace/session-unarchiving', { sessionId: SessionId('archived') })
@@ -582,6 +587,43 @@ describe('background preparation', () => {
     expect(await readdir(join(root, 'copies'))).toEqual([])
     await mountSparse(ctx, root)
     await copied(root, 3)
+  })
+
+  it('prepares the Session a Web client opened before those already waiting', async () => {
+    const root = await temporaryRoot()
+    await stored(root, ['one', 'two', 'three'])
+    const { ctx } = await boot(root, { sparse: false })
+    const listed = await ctx.sessionPersistence.list()
+    const [newest, middle, opened] = listed
+      .toSorted((left, right) => right.header.createdAt - left.header.createdAt)
+      .map(({ header }) => header.id)
+    if (newest === undefined || middle === undefined || opened === undefined) throw new Error('three stored Sessions')
+    const prepared: SessionId[] = []
+    const first = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    const original = ctx.sessionPersistence.registerLogReducer.bind(ctx.sessionPersistence)
+    vi.spyOn(ctx.sessionPersistence, 'registerLogReducer').mockImplementation((reducer) => {
+      const registration = original(reducer)
+      if (registration === undefined) throw new Error('JSONL persistence registers a reducer')
+      return {
+        ...registration,
+        async prepare(id, options) {
+          prepared.push(id)
+          if (prepared.length === 1) {
+            first.resolve(undefined)
+            await release.promise
+          }
+          return registration.prepare(id, options)
+        },
+      }
+    })
+    const plugin = await mountSparse(ctx, root)
+    await first.promise
+    ctx.emit('api-session/opened', opened)
+    release.resolve(undefined)
+    await copied(root, 3)
+    expect(prepared).toEqual([newest, opened, middle])
+    await plugin.dispose()
   })
 
   it('finds present copies sufficient, and replaces those of another release', async () => {

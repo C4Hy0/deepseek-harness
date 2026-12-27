@@ -19,7 +19,12 @@ const ATTEMPTS = 2
 /** Works through stored Sessions one after the other until it is stopped. */
 export class BackgroundPreparation {
   private readonly stopped = new AbortController()
-  private readonly queue = new Set<SessionId>()
+  /** Sessions waiting for their turn, in the order they will be prepared. */
+  private readonly queue: SessionId[] = []
+  /** The same Sessions as {@link queue}, for an O(1) duplicate check. */
+  private readonly waiting = new Set<SessionId>()
+  /** The Session being prepared now, if any. */
+  private current: SessionId | undefined
   private running: Promise<void> | undefined
 
   /**
@@ -42,7 +47,8 @@ export class BackgroundPreparation {
       await this.registration.prune(stored.map(({ header }) => header.id))
       const ids = stored.toSorted((left, right) => right.header.createdAt - left.header.createdAt).map(({ header }) => header.id)
         .filter(id => !this.isArchived(id))
-      for (const id of ids) this.queue.add(id)
+      // A Session that a Web open already started keeps its place at the front.
+      for (const id of ids) { if (id !== this.current) this.enqueue(id) }
       if (ids.length > 0) this.ctx.logger.info(`sparse-session: preparing ${String(ids.length)} stored sessions in the background`)
       await this.run()
     } catch (error: unknown) {
@@ -56,7 +62,29 @@ export class BackgroundPreparation {
    * @param id - stored Session, for example one that was just closed.
    */
   add(id: SessionId): void {
-    this.queue.add(id)
+    this.enqueue(id)
+    void this.run()
+  }
+
+  /**
+   * Prepare one Session before those already waiting, such as one a user just opened in the Web UI.
+   * @param id - stored Session that was just opened.
+   */
+  prioritize(id: SessionId): void {
+    // An archived Session stays out of background preparation, a live one needs no copy made for a later open, and the
+    // copy of the Session being prepared is already what the open waits for.
+    if (this.isArchived(id) || this.ctx.sessions.get(id) !== undefined || id === this.current) return
+    if (this.waiting.has(id)) {
+      const index = this.queue.indexOf(id)
+      if (index === 0) {
+        void this.run()
+        return
+      }
+      this.queue.splice(index, 1)
+    } else {
+      this.waiting.add(id)
+    }
+    this.queue.unshift(id)
     void this.run()
   }
 
@@ -72,7 +100,7 @@ export class BackgroundPreparation {
   private run(): Promise<void> {
     return this.running ??= this.work().finally(() => {
       this.running = undefined
-      if (this.queue.size > 0 && !this.stopped.signal.aborted) void this.run()
+      if (this.queue.length > 0 && !this.stopped.signal.aborted) void this.run()
     })
   }
 
@@ -82,31 +110,39 @@ export class BackgroundPreparation {
     const attempts = new Map<SessionId, number>()
     const started = performance.now()
     try {
-      for (const id of this.queue) {
-        this.queue.delete(id)
-        // A Session may be archived while it waits.
-        if (this.isArchived(id)) continue
-        while (!this.memory.hasRoom) await sleep(SHORTAGE_MS, undefined, { signal, ref: false })
+      for (;;) {
+        const id = this.queue.shift()
+        if (id === undefined) break
+        this.waiting.delete(id)
+        this.current = id
         try {
-          const prepared = await this.registration.prepare(id, { signal, isBackground: true })
-          if (prepared !== undefined) counts[prepared.isRenewed ? 'made' : 'present'] += 1
-        } catch (error: unknown) {
-          signal.throwIfAborted()
-          if ((error as { readonly code?: unknown }).code === SESSION_COPY_NO_SPACE) {
-            this.queue.clear()
-            this.ctx.logger.warn('sparse-session: no more sessions are prepared, because disk space is short; they open slower at first')
-            break
+          // A Session may be archived while it waits.
+          if (this.isArchived(id)) continue
+          while (!this.memory.hasRoom) await sleep(SHORTAGE_MS, undefined, { signal, ref: false })
+          try {
+            const prepared = await this.registration.prepare(id, { signal, isBackground: true })
+            if (prepared !== undefined) counts[prepared.isRenewed ? 'made' : 'present'] += 1
+          } catch (error: unknown) {
+            signal.throwIfAborted()
+            if ((error as { readonly code?: unknown }).code === SESSION_COPY_NO_SPACE) {
+              this.queue.length = 0
+              this.waiting.clear()
+              this.ctx.logger.warn('sparse-session: no more sessions are prepared, because disk space is short; they open slower at first')
+              break
+            }
+            const attempt = (attempts.get(id) ?? 0) + 1
+            attempts.set(id, attempt)
+            if (attempt < ATTEMPTS) {
+              this.enqueue(id)
+            } else {
+              counts.failed += 1
+              this.ctx.logger.warn(`sparse-session: session "${id}" was not prepared, so it opens like without the plugin: ${String(error)}`)
+            }
           }
-          const attempt = (attempts.get(id) ?? 0) + 1
-          attempts.set(id, attempt)
-          if (attempt < ATTEMPTS) {
-            this.queue.add(id)
-          } else {
-            counts.failed += 1
-            this.ctx.logger.warn(`sparse-session: session "${id}" was not prepared, so it opens like without the plugin: ${String(error)}`)
-          }
+          await sleep(PAUSE_MS, undefined, { signal, ref: false })
+        } finally {
+          this.current = undefined
         }
-        await sleep(PAUSE_MS, undefined, { signal, ref: false })
       }
     } catch (error: unknown) {
       if (!signal.aborted) throw error
@@ -121,5 +157,12 @@ export class BackgroundPreparation {
 
   private isArchived(id: SessionId): boolean {
     return this.ctx.get('workspaceRegistry')?.archivedSessionIds.includes(id) === true
+  }
+
+  /** Put one Session at the end of the waiting list unless it is already there. */
+  private enqueue(id: SessionId): void {
+    if (this.waiting.has(id)) return
+    this.waiting.add(id)
+    this.queue.push(id)
   }
 }

@@ -687,6 +687,12 @@ declare module '@deepseek-ai/cordis' {
      * @param message - user-safe failure chain.
      */
     'api-session/error'(sessionId: SessionId, message: string): void
+    /**
+     * A Web client opened a Session's history stream to show it.
+     * @mode emit
+     * @param sessionId - addressed Session identity.
+     */
+    'api-session/opened'(sessionId: SessionId): void
   }
 }
 

@@ -31,6 +31,30 @@ async function fixture() {
 }
 
 describe('HistoryController passive reads', () => {
+  it('announces the Session a Web open starts, but not a passive history read', async () => {
+    const f = await fixture()
+    const opened: SessionId[] = []
+    f.ctx.on('api-session/opened', (sessionId) => { opened.push(sessionId) })
+    await f.history.events({ address: f.address }, f.abort.signal)
+    expect(opened).toEqual([])
+    const stream = f.web.follow({ address: f.address }, f.abort.signal)[Symbol.asyncIterator]()
+    await expect(stream.next()).resolves.toMatchObject({ done: false, value: { type: 'snapshot' } })
+    expect(opened).toEqual([f.session.id])
+    f.abort.abort()
+    await stream.next()
+  })
+
+  it('does not announce a Web open that names no readable Session', async () => {
+    const f = await fixture()
+    const opened: SessionId[] = []
+    f.ctx.on('api-session/opened', (sessionId) => { opened.push(sessionId) })
+    const stream = f.web.follow({
+      address: { kind: 'session', sessionId: brandString<SessionId>('missing-session') },
+    }, f.abort.signal)[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject({ code: 'session/not-found' })
+    expect(opened).toEqual([])
+  })
+
   it('subscribes without reading an Observation and emits later durable events', async () => {
     const f = await fixture()
     const observe = vi.spyOn(f.ctx.sessionQuery, 'observeSession')

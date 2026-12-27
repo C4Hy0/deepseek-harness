@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-subagent-archive",
   "description": "Archive subagents that are no longer needed, free their names for new ones, and restore them later, from the Session panel or by the agent itself",
-  "version": "0.4.0-alpha.2",
+  "version": "0.4.0-rc.1",
   "icon": "./icon.svg",
   "publishConfig": {
     "access": "public"

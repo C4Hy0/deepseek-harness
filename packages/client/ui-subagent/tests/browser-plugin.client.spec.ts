@@ -264,6 +264,25 @@ describe('apply', () => {
     expect(refresh.mock.calls.slice(3)).toEqual([[sid('c2')], [sid('c2')]])
   })
 
+  it('does not read archived subagents when it prepares a level', async () => {
+    const { ctx, face } = await fullBench(FAMILY)
+    onTestFinished(() => ctx.fiber.dispose())
+    const entry = ctx.slots.entries('conversation.session.header.lineage')
+      .find(entry => entry.component === SubagentHeaderLineage)!
+    const actions = (entry.inject as (id: SessionId) => SubagentCatalogInjected)(sid('parent'))
+    const projections = face.projections
+    const refresh = vi.spyOn(face, 'refreshProjections').mockImplementation(async (id) => {
+      if (id !== sid('parent')) return
+      projections[id] = { state: 'ready', error: null, values: {
+        subagentCatalog: ['c1', 'c2'].map(child => ({ id: sid(child), mode: 'one-shot' as const, createdAt: 1 })),
+        subagentCatalogPresentation: { archived: [sid('c1')], names: {} },
+      } }
+    })
+    onTestFinished(() => { refresh.mockRestore() })
+    await actions.prepareCatalog(sid('parent'))
+    expect(refresh.mock.calls).toEqual([[sid('parent')], [sid('c2')]])
+  })
+
   it('registers catalog actions and selects read-only subagent composers from session facts', async () => {
     const { ctx, face } = await fullBench(FAMILY)
     const catalogEntry = ctx.slots.entries('conversation.session.header.lineage')

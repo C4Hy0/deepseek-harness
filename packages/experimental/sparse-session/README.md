@@ -34,7 +34,7 @@ The bundle inserts one Host row, which an explicit composition can also mount:
     directory: !!js dshHomePath('cache', 'sparse-session')
 ```
 
-The plugin injects `sessionData`, `sessionPersistence`, and `sessions`, and reads the archive of `workspaceRegistry` when that service is mounted. It needs a persistence backend that supports [log reduction](../../session/session-persistence/README.md#reduce-logs), which the shipped JSONL backend does. With another backend it logs one warning and every Session stays complete.
+The plugin injects `sessionData`, `sessionPersistence`, and `sessions`, reads the archive of `workspaceRegistry` when that service is mounted, and asks [Subagent Archive](../subagent-archive/README.md) which subagents are archived when that bundle is on. It needs a persistence backend that supports [log reduction](../../session/session-persistence/README.md#reduce-logs), which the shipped JSONL backend does. With another backend it logs one warning and every Session stays complete.
 
 ### Configuration
 
@@ -92,6 +92,8 @@ Decoded events take about three to four times their text. A single event always 
 ### Preparation in the background
 
 After it is switched on, and at each start, the bundle makes copies of all stored Sessions, newest first, except those in the [archive](../../workspace/workspace/README.md). It also prepares a Session that leaves the archive, and one that was closed after more than a little was stored. A copy that already fits its log is kept.
+
+With [Subagent Archive](../subagent-archive/README.md) on, preparation also skips archived subagents and the subagents they created, without reading their logs. It asks again when a waiting Session gets its turn. Without that plugin, no subagent counts as archived, and all are prepared.
 
 One Session is prepared at a time, in periods of about 8 ms with rests in between, so that the Host stays responsive. Preparation takes no write ownership and reads what is stored at the moment, so a Session that an Agent or another process is writing is neither blocked nor changed. If a user opens a Session in the Web UI, it moves ahead of the Sessions still waiting, and the open uses the result when it is already being prepared. Preparation waits while less than 256 MiB of memory is free, and stops with a warning before it would leave less than 2 GiB of disk space. A Session that cannot be read is tried twice, reported in the log, and skipped. The Host log states how many Sessions were prepared.
 
@@ -185,7 +187,8 @@ None; model requests are identical with and without the bundle.
 - **An open without a copy takes longer** — a large log is checked and written to its copy first, which takes about three to six times as long as without the bundle.
 - **Copies need disk space** — together about as much as the stored logs of the Sessions that were never compacted.
 - **Preparation uses processor time** — about 40 percent of one core until every Session has a copy, and again after the bundle was switched off and on.
-- **Archived Sessions are not prepared** — they open like any Session without a copy.
+- **Archived Sessions and subagents are not prepared** — they open like any Session without a copy, and a copy made before archiving stays. A restored subagent is prepared when it is next opened in the Web UI, or at the next start.
+- **Looking up an archived subagent can copy its creator** — when no cached state tells whether a subagent is archived, its creator's log is read, which saves a copy of the creator even if the creator is in the Session archive.
 - **The largest event and the context stay in memory** — an event is read as a whole, and an Agent holds the messages it sends.
 - **Resuming blocks the event loop while tokens are counted** — for as long as reading the messages in the context takes; without the bundle the same work follows a complete decode.
 - **A new state can block the event loop once** — a state registered after the copy was made, or one without a version whose value depends on removed content, is folded from the stored log synchronously on its first read. This includes states that only a running Agent registers, on the first resume of a compacted Session.

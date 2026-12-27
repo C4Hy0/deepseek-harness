@@ -12,6 +12,7 @@
     { "path": "../../../vendor/schemastery" },
     { "path": "../../api/session-controller/tsconfig.host.json" },
     { "path": "../../core/session" },
+    { "path": "../subagent-archive/tsconfig.host.json" },
     { "path": "../../core/session-data" },
     { "path": "../../session/session-persistence" },
     { "path": "../../util/values" },

@@ -63,6 +63,8 @@ kind: "package-bundle"
 
 父级目录中没有该子智能体时，两者都返回 `subagentArchive/not-found`；子智能体已处于所请求的状态时，不做任何改变。
 
+Host 插件可以用 `ctx.subagentArchive.isArchivedSubagent(id)` 查询某个子智能体或其某个创建者是否已归档。它不会打开任何 Agent。[Sparse Session](../sparse-session/README.zh.md) 在准备已存储的 Session 时用它跳过已归档的子智能体。
+
 -----
 
 <a id="understand-the-implementation"></a>

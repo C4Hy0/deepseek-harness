@@ -121,7 +121,7 @@ export interface SessionSnapshot {
   readonly openState: OpenState
   readonly openError: RemoteFailure | null
   readonly hasMore: boolean
-  /** First seq of a complete window that starts after seq 0 because the Host offers no older history; otherwise absent. */
+  /** First seq of the history the Host offers when it leaves out older events, known before that part is loaded; otherwise absent. */
   readonly historyStartSeq?: number
   /** This Client Session has exposed an incomplete history window; remains true across replacements. */
   readonly historyWasPartial: boolean

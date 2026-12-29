@@ -234,6 +234,7 @@ export class SessionEventStream extends RemoteJournalStream<
             header: frame.header,
             records: frame.records,
             hasMore: frame.hasMore,
+            ...frame.historyStart === undefined ? {} : { historyStart: frame.historyStart },
             projections: frame.projections,
             assistantStream: frame.assistantStream,
           },

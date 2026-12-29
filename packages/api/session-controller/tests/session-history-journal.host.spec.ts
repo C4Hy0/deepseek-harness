@@ -127,6 +127,7 @@ describe('Session history raw journal', () => {
     const address = { kind: 'session', sessionId: session.id } as const
     const abort = new AbortController()
     const followed = (await openFollow(web, session.id, abort.signal))[Symbol.asyncIterator]()
+    expect(await history.events({ address }, abort.signal)).not.toHaveProperty('historyStart')
     ctx.emit('session-data/history-changed', 'another-session' as SessionId)
     session.append('turn/start', { turn: 4 })
     expect((await followed.next()).value).toMatchObject({ type: 'event' })
@@ -144,7 +145,19 @@ describe('Session history raw journal', () => {
     expect(newest.hasMore).toBe(false)
     const older = await history.events({ address, throughSeq: 6, beforeSeq: 2 }, abort.signal)
     expect(older).toMatchObject({ records: [], hasMore: false })
-    await ctx.fiber.dispose()
+
+    // The first page names the start although older pages remain.
+    session.append('turn/end', { turn: 4, reason: { kind: 'completed' } })
+    for (const turn of [5, 6]) {
+      session.append('turn/start', { turn })
+      session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: `prompt ${String(turn)}` }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+    }
+    const reopened = web.follow({ address, maxMessages: 1 }, abort.signal)[Symbol.asyncIterator]()
+    expect((await reopened.next()).value).toMatchObject({ type: 'snapshot', hasMore: true, historyStart: 3 })
+    await disposeFollow(ctx, reopened, abort)
   })
 
   it('opens an empty opted-in Assistant baseline before any live attempt exists', async () => {

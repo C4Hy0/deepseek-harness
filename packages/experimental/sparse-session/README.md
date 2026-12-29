@@ -196,6 +196,7 @@ None; model requests are identical with and without the bundle.
 - **Only the shipped decoder is bounded for uncommon Node.js builds** — when the private Zstandard interface of Node.js is missing, each compressed frame is decompressed as a whole.
 - **Some short data of older events stays in raw reads** — tool names, short metadata, and long strings of event kinds the plugin does not know, such as titles, stay in the emptied events. No history reader offers those events.
 - **Automatic titles use the available history** — generating a new title for a compacted Session no longer sees its first messages.
+- **Auto mode can miss replaced instructions** — [auto-review](../auto-review/README.md) summarizes the messages that a compaction replaced when it next reviews a response. When it has to read them again, after a restart or after the Session switched to Auto, they are empty, so its summary lacks the instructions and restrictions they held.
 - **Image files stay reachable** — attachments are stored outside the Session log, and the bundle does not touch them.
 
 <a id="dev-note"></a>

@@ -9,8 +9,8 @@
   en: 066f9812e4654a0e
   zh: 856d14e1884d4efe
 /tool-schema-catalog/tool-package-map:
-  en: 00b8ae5016c80a4b
-  zh: df464a8550fd6bb1
+  en: d475bfd731862dae
+  zh: 095e95d25e86c316
 /tool-schema-catalog/deepseek-ai-dsh-im:
   en: 707c35f0d3451baa
   zh: 707c35f0d3451baa
@@ -36,8 +36,20 @@
   en: 2869b8da22139254
   zh: 4d271f07d50dec6c
 /tool-schema-catalog/deepseek-ai-dsh-im/im-send-file:
-  en: 94201ef458696c1b
-  zh: 1d238af5c52af2e1
+  en: 635706f670a355bf
+  zh: 7964c3bec0d970cd
+/tool-schema-catalog/deepseek-ai-dsh-subagent-archive:
+  en: 6a235a12d030ae6f
+  zh: 6a235a12d030ae6f
+/tool-schema-catalog/deepseek-ai-dsh-subagent-archive/archive-agent:
+  en: 99478c0f3847393e
+  zh: 5c18dd147a2f6eac
+/tool-schema-catalog/deepseek-ai-dsh-subagent-archive/list-archived-agents:
+  en: 6efb94ec7dd1142b
+  zh: df51b07183e3778f
+/tool-schema-catalog/deepseek-ai-dsh-subagent-archive/restore-agent:
+  en: 195f190aa6b53764
+  zh: 425e97867583aa31
 /tool-schema-catalog/deepseek-ai-dsh-tool-session-control:
   en: 79ab575ea6da86e2
   zh: 79ab575ea6da86e2

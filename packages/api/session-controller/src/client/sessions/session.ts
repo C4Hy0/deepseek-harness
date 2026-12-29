@@ -103,6 +103,8 @@ export class Session implements SessionFace {
   // ---- Window and derived state (all private; the snapshot is the only read API) ----
   private baseSeq = SessionLogOffset(0)
   private hasMore = false
+  /** Start of the offered history as the page that opened or replaced the window reported it. */
+  private historyStartSeq: number | undefined
   private historyWasPartial = false
   private openState: OpenState = 'cold'
   private openError: RemoteFailure | null = null
@@ -797,6 +799,7 @@ export class Session implements SessionFace {
     switch (change.type) {
       case 'replace':
         this.handleDirectory(change.page.header?.cwd)
+        this.historyStartSeq = change.page.historyStart
         this.installWindow(
           change.entries,
           change.hasMore,
@@ -1077,7 +1080,7 @@ export class Session implements SessionFace {
       openState: this.openState,
       openError: this.openError,
       hasMore: this.hasMore,
-      ...this.openState === 'open' && !this.hasMore && this.baseSeq > 0 ? { historyStartSeq: this.baseSeq } : {},
+      ...this.openState === 'open' && this.historyStartSeq !== undefined ? { historyStartSeq: this.historyStartSeq } : {},
       historyWasPartial: this.historyWasPartial,
       loadingOlder: this.loadingOlder,
       historyLoadStatus: this.historyLoadStatus,

@@ -220,6 +220,7 @@ export function history(observation: SessionObservation, request: Omit<SessionPa
   if (cursor > observation.cursor) {
     throw new RemoteError('gateway/bad-request', `session history cut ${String(cursor)} exceeds ${String(observation.cursor)}`, {})
   }
+  const historyStart = observation.data.reduction?.historyStart ?? SessionLogOffset(0)
   const page = paginate(
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     observation.events,
@@ -227,9 +228,12 @@ export function history(observation: SessionObservation, request: Omit<SessionPa
     request.maxMessages,
     cursor,
     request.turnWindow,
-    observation.data.reduction?.historyStart,
+    historyStart,
   )
-  return { cursor, records: pageRecords(page.events), hasMore: page.hasMore }
+  return {
+    cursor, records: pageRecords(page.events), hasMore: page.hasMore,
+    ...historyStart > 0 ? { historyStart } : {},
+  }
 }
 
 /**

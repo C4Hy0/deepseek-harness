@@ -188,6 +188,29 @@ function turns(count: number): SessionEvent[] {
   return Array.from({ length: count }, (_, turn) => plainTurn(SessionSeq(turn * 6), turn, `ask ${turn}`, `answer ${turn}`)).flat()
 }
 
+describe('start of the offered history', () => {
+  it('is known while older pages remain, stays known while paging and buffering, and follows a replaced window', async ({ mock, start }) => {
+    const all = turns(60)
+    const offered = all.filter(event => event.seq >= 60)
+    const session = await sessionBench(mock, start, SID)
+    const reduced = (events: readonly SessionEvent[], hasMore: boolean) => ok({ ...historyValue(events, hasMore), historyStart: 60 })
+    mock.stream(FOLLOW, followScript(reduced(offered.slice(-120), true)))
+    mock.remote.session.events.mockImplementation(pageRule(reduced(offered.slice(0, -120), false)))
+    expect(session.getSnapshot().historyStartSeq).toBeUndefined()
+    await session.open()
+    expect(session.getSnapshot()).toMatchObject({ hasMore: true, historyStartSeq: 60 })
+    await session.loadOlder()
+    expect(eventSeqs(session)[0]).toBe(60)
+    expect(session.getSnapshot()).toMatchObject({ hasMore: false, historyStartSeq: 60 })
+    session.bufferOlder()
+    expect(session.getSnapshot()).toMatchObject({ hasMore: true, historyStartSeq: 60 })
+
+    mock.stream(FOLLOW, followScript(history(all)))
+    await session.resync()
+    expect(session.getSnapshot().historyStartSeq).toBeUndefined()
+  })
+})
+
 describe('buffered older pages', () => {
   // 60 Turns hold 120 messages: the 50-message, two-Turn page rule cuts them into three pages.
   const all = turns(60)

@@ -58,21 +58,27 @@ function outlineEntries(outline: unknown): readonly unknown[] {
  * through. Result ascends by turn.
  * @param loaded - loaded-window rail items (timeline order).
  * @param outline - `turnOutline` projection value, treated as wire data.
- * @param historyStartSeq - first seq of a window without older history that starts after seq 0: outline turns before
- *   it have no destination and are left out. Undefined for every other window.
+ * @param historyStartSeq - first seq of the available history when older events are unavailable: outline turns that
+ *   end before it have no destination and are left out. Undefined when the history is complete.
+ * @param hasMore - whether available history remains unloaded. A turn that the start cuts is kept until then, because
+ *   its rest can still load; once everything is loaded, it is kept only when it has a loaded item.
  * @returns every known turn, ascending; a stable empty array when none.
  */
 export function mergeTurnRailItems(
   loaded: readonly TurnNavigationItem[],
   outline: unknown,
   historyStartSeq?: number,
+  hasMore = false,
 ): readonly TurnRailItem[] {
   const byTurn = new Map<number, TurnRailItem>()
   const loadedTurns = new Set(loaded.map(item => item.turn))
-  for (const raw of outlineEntries(outline)) {
-    const entry = outlineEntry(raw)
-    if (entry === undefined) continue
-    if (historyStartSeq !== undefined && entry.seq < historyStartSeq && !loadedTurns.has(entry.turn)) continue
+  const entries = outlineEntries(outline).map(outlineEntry).filter(entry => entry !== undefined)
+  for (const [index, entry] of entries.entries()) {
+    if (historyStartSeq !== undefined && entry.seq < historyStartSeq && !loadedTurns.has(entry.turn)) {
+      const next = entries[index + 1]
+      const isCut = next === undefined || next.seq > historyStartSeq
+      if (!hasMore || !isCut) continue
+    }
     byTurn.set(entry.turn, {
       turn: entry.turn,
       prompt: entry.prompt,

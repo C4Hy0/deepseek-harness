@@ -78,8 +78,6 @@ export interface StorageHandleState {
   recoveredTail?: SessionEvent[] | undefined
   /** Exact fork-inherited prefix length stored with the log; `0` when unseeded. */
   inheritedEventCount: SessionLogOffset
-  /** Whether reads ignore the registered reducer. */
-  readonly complete?: boolean
   /** The validated stored prefix from a write open, served to reads until the first append. */
   primed?: SessionHandleReadResult | undefined
 }
@@ -185,7 +183,7 @@ export class JsonlSessionHandle implements SessionHandle {
     length: number,
     signal?: AbortSignal,
   ): Promise<SessionHandleReadResult> {
-    const source = await this.storage.serveStoredLog(path, this.id, this.state.complete === true ? 'complete' : this.access, signal)
+    const source = await this.storage.serveStoredLog(path, this.id, this.access, signal)
     if (source.events.length < this.observedLength) {
       throw new Error(`session "${this.id}": stored log shrank below a previously observed prefix (${source.events.length} < ${this.observedLength})`)
     }

@@ -47,7 +47,7 @@ const RESERVED_DISK_BYTES = 2 * 1024 ** 3
 const EXPANSION = 8
 const SUFFIX = '.pages'
 /** Limits for Sessions that outlive the reducer they were opened with. */
-const RELEASED_MEMORY: SessionLogMemory = { decodeBytes: 0, inlineBytes: 0, cacheBytes: 4 * 1024 * 1024 }
+const RELEASED_MEMORY: SessionLogMemory = { decodeBytes: 0, inlineBytes: 1024 * 1024, cacheBytes: 4 * 1024 * 1024 }
 
 /** The stored-log fields that readers and writers use. */
 export interface ServedLog {
@@ -644,13 +644,13 @@ export class ReducedLogs<Log extends ServedLog> {
     return verifyPagedGeneration(path, compression, id, eventCount, prefix, intake, new Pace(() => false, signal))
   }
 
-  private createFile(reducer: SessionLogReducer, firstSeq = 0): EventPageFile {
+  private createFile(reducer: SessionLogReducer | undefined, firstSeq = 0): EventPageFile {
     try {
-      return EventPageFile.create(reducer.directory, this.cache, firstSeq)
+      if (reducer !== undefined) return EventPageFile.create(reducer.directory, this.cache, firstSeq)
     } catch (error: unknown) {
       this.host.warn(`the directory of session copies cannot be used, so pages go to the temporary directory: ${String(error)}`)
-      return EventPageFile.create(join(tmpdir(), 'dsh-session-pages'), this.cache, firstSeq)
     }
+    return EventPageFile.create(join(tmpdir(), 'dsh-session-pages'), this.cache, firstSeq)
   }
 
   private async recent(id: SessionId, source: LogSource, view: StoredLogView): Promise<Log | CopiedLog | undefined> {
@@ -696,29 +696,83 @@ export class ReducedLogs<Log extends ServedLog> {
   private location({ path }: LogSource): SessionLocation { return { kind: 'jsonl', path } }
 
   private readable({ header, reduction }: Pick<CopyHead, 'header' | 'reduction'>): SessionHistoryReduction {
-    return { ...reduction, visitCompleteHistory: (visit) => { this.visitComplete(header, reduction.historyStart, visit) } }
+    return {
+      ...reduction,
+      visitCompleteHistory: (visit) => {
+        const { historyStart: end } = reduction
+        if (end === 0) return
+        const range = new RangeVisitor(header.id, 0, end, visit)
+        const rows = this.openRows(header)
+        try {
+          rows.readSync(range.accept)
+        } finally {
+          rows.close()
+        }
+        range.finish()
+      },
+      readCompleteHistory: (from, to, signal) => this.readHistory(header, from, to, signal),
+    }
   }
 
-  private visitComplete(header: SessionHeader, end: number, visit: (event: SessionEvent) => void): void {
-    const { root, compression } = this.host
-    let visited = 0
-    if (end > 0) {
-      const rows = StoredRowReader.open(logPath(root, header.cwd, header.id, compression), compression, parseCurrentHeader)
-      try {
-        rows.readSync((event) => {
-          visit(event)
-          visited += 1
-          return visited < end
-        })
-      } finally {
-        rows.close()
+  private async readHistory(
+    header: SessionHeader, from: SessionLogOffset, to: SessionLogOffset, signal: AbortSignal | undefined,
+  ): Promise<readonly SessionEvent[]> {
+    signal?.throwIfAborted()
+    if (from >= to) return []
+    let held: SessionEvent[] = []
+    let heldLength = 0
+    let file: EventPageFile | undefined
+    const { inlineBytes } = this.memory()
+    const range = new RangeVisitor(header.id, from, to, (event) => {
+      if (file !== undefined) {
+        file.push(event)
+        return
       }
+      held.push(event)
+      heldLength += JSON.stringify(event).length
+      if (heldLength <= inlineBytes) return
+      file = this.createFile(this.reducer, from)
+      file.unlink()
+      for (const each of held) file.push(each)
+      held = []
+    })
+    const rows = this.openRows(header)
+    try {
+      await rows.read(range.accept, new Pace(() => false, signal))
+    } finally {
+      rows.close()
     }
-    if (visited < end) {
-      throw /* plain-error: The caller reports it as the failure of one state. */ new Error(
-        `session "${header.id}" stores ${String(visited)} events, fewer than the ${String(end)} to read`,
-      )
-    }
+    range.finish()
+    return file === undefined ? held : createPagedEvents(file)
+  }
+
+  private openRows({ cwd, id }: SessionHeader): StoredRowReader {
+    const { root, compression } = this.host
+    return StoredRowReader.open(logPath(root, cwd, id, compression), compression, parseCurrentHeader)
+  }
+}
+
+/** Passes on the events of one range and tells the reader when to stop. */
+class RangeVisitor {
+  private count = 0
+
+  constructor(
+    private readonly id: SessionId, private readonly from: number, private readonly to: number,
+    private readonly visit: (event: SessionEvent) => void,
+  ) {}
+
+  readonly accept = (event: SessionEvent): boolean => {
+    if (this.count >= this.from) this.visit(event)
+    this.count += 1
+    return this.count < this.to
+  }
+
+  /** Throw when the log ended before the range did. */
+  finish(): void {
+    if (this.count >= this.to) return
+    throw new HarnessError(
+      `session "${this.id}" stores ${String(this.count)} events, fewer than the ${String(this.to)} to read`, 'SESSION_HISTORY_INCOMPLETE',
+    )
   }
 }
 

@@ -234,6 +234,15 @@ export class StoredRowReader {
     for (const _slice of decodeRows(this.fd, this.length, this.compression, visit)) { /* The visitor receives the events. */ }
   }
 
+  /**
+   * Read events in steps between which other work may run.
+   * @param visit - receives each event in order; return false to stop.
+   * @param pace - divides the work.
+   */
+  async read(visit: (event: SessionEvent) => boolean, pace: Pace): Promise<void> {
+    await pace.run(decodeRows(this.fd, this.length, this.compression, visit))
+  }
+
   /** Close the file. */
   close(): void { closeSync(this.fd) }
 }

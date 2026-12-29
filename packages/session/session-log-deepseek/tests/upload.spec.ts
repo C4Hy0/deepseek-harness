@@ -362,7 +362,8 @@ describe('incremental DeepSeek session-log upload', () => {
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
     session.readonlyView().replaceHistory?.([], {
-      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {},
+      historyStart: SessionLogOffset(1), states: {}, foldableStates: [],
+      visitCompleteHistory: () => {}, readCompleteHistory: () => Promise.resolve([]),
     })
     const held = await ctx.deepseekLlmApiExtensions.prepare({ body: body(), ...endpoint, sessionId: session.id })
     expect(held.fields.dsh_session_log).toBeUndefined()

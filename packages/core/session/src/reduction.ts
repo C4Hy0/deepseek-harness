@@ -37,4 +37,14 @@ export interface SessionHistoryReduction extends SessionLogReduction {
    * @throws when storage cannot be read.
    */
   visitCompleteHistory(visit: (event: SessionEvent) => void): void
+  /**
+   * Read complete stored events below `historyStart`, dividing the work so that the event loop stays responsive.
+   * Storage is decoded from seq 0 up to the end of the range.
+   * @param fromSeq - inclusive start.
+   * @param toSeqExclusive - exclusive end, at most `historyStart`.
+   * @param signal - optional cancellation.
+   * @returns the deeply frozen events, read from temporary pages when they are used if they are large.
+   * @throws when storage cannot supply every event of the range.
+   */
+  readCompleteHistory(fromSeq: SessionLogOffset, toSeqExclusive: SessionLogOffset, signal?: AbortSignal): Promise<readonly SessionEvent[]>
 }

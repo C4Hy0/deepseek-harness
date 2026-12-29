@@ -128,12 +128,6 @@ export interface SessionInspection extends SessionStorageMetadata {
 export interface SessionPersistenceOpenOptions {
   /** Optional cancellation observed before backend work starts. */
   readonly signal?: AbortSignal
-  /**
-   * Return complete events even while a {@link SessionLogReducer} is
-   * registered. Only for operations that carry the stored history on, such as
-   * a fork; readers that show or export history leave it out.
-   */
-  readonly complete?: boolean
 }
 
 /** Options for {@link SessionPersistence.stat}. */

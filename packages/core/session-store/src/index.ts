@@ -324,6 +324,7 @@ export class Session implements SessionInterface {
   /**
    * Read an immutable snapshot of a half-open event sequence range.
    * The range is captured when the call starts; later appends do not change the result.
+   * Content that is no longer in memory is read from storage; the promise rejects when storage cannot supply it.
    * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
    * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
    * @returns a frozen array of the selected deeply frozen events.

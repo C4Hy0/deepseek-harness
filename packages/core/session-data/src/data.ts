@@ -213,10 +213,11 @@ export interface ReadonlySessionData {
   /** Events read from storage, excluding in-memory interrupted-turn closers; only data opened for reading has it. */
   readonly persistedEventCount?: SessionLogOffset
   /**
-   * Read an immutable snapshot of a half-open event range.
+   * Read an immutable snapshot of a half-open event range. Every event is complete, also below the `historyStart` of
+   * {@link reduction}: content that is no longer in memory is read from storage and not kept.
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
-   * @returns a frozen array of deeply frozen events.
+   * @returns a frozen array of deeply frozen events; rejects when content has to be read and storage cannot supply it.
    */
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
   /**

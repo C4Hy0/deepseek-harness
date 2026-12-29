@@ -92,7 +92,7 @@ it('hides older messages from an open page while it is on and shows them again o
 
     expect(await ctx.pluginManager.setBundleEnabled(BUNDLE, true)).toMatchObject({ application: 'applied', enabled: true })
     await vi.waitFor(() => { expect(agent.session.readonlyView().reduction).toBeDefined() }, { timeout: 20_000 })
-    expect(JSON.stringify(await agent.session.readEvents())).not.toContain(prompt(1))
+    expect(JSON.stringify(agent.session.snapshotEvents())).not.toContain(prompt(1))
     // The open page drops the messages it already showed.
     await expect.poll(() => message(1).count(), { timeout: 20_000 }).toBe(0)
     const unavailable = page.getByRole('button', { name: 'Older messages are unavailable' })

@@ -58,7 +58,8 @@ History starts after the last message that left the Agent's context, normally th
 | Web UI | Not shown. Paging ends there with the note "Older messages are unavailable", and the turn rail leaves those turns out. An open page updates by itself when the start moves or the bundle is switched. |
 | Session queries, search, and tools that use them | `readEvent` and `traceEvent` answer `SESSION_QUERY_EVENT_NOT_FOUND`; search and event lists leave them out. `readSession` reports the start as `historyStart`. |
 | ZIP and Markdown export | Refused with HTTP status 409, because the result would look complete. A ZIP download of a complete Session that includes such a subagent fails when it reaches that subagent. |
-| Session data and persistence handles | Return an event with its seq, type, time, and structure but without its content, and report the start as `reduction.historyStart`. |
+| Session events in memory and persistence handles | Return an event with its seq, type, time, and structure but without its content, and report the start as `reduction.historyStart`. |
+| Plugins that call `readEvents()` of a Session or its data | Receive complete events. Older ones are read from the stored log for that call and do not stay in memory, so [auto-review](../auto-review/README.md), for example, still learns the instructions that a compaction replaced. |
 | Uploads of the DeepSeek Session log | Wait at the first event that was not uploaded and lost its content; they continue once the bundle is off. |
 
 Projections and other registered states, such as titles, token usage, todo lists, and subagent catalogs, keep the values of the complete log. Forks and forked subagents receive the complete stored history, and the child releases it again.
@@ -194,9 +195,9 @@ None; model requests are identical with and without the bundle.
 - **A new state can block the event loop once** — a state registered after the copy was made, or one without a version whose value depends on removed content, is folded from the stored log synchronously on its first read. This includes states that only a running Agent registers, on the first resume of a compacted Session.
 - **Some views grow with the number of turns** — the turn outline and similar projections hold an entry per turn, with and without the bundle, and copy all entries for each turn. A log of 100,000 turns took 168 s to prepare and then opened in 0.5 s; without the bundle, viewing it blocked the event loop for 130 s.
 - **Only the shipped decoder is bounded for uncommon Node.js builds** — when the private Zstandard interface of Node.js is missing, each compressed frame is decompressed as a whole.
+- **Plugins wait for older events** — `readEvents()` decodes the stored log from its start to the end of the requested range, which took 7 s for all 79,000 events of a log with 180 MB of text. Plugins that read events synchronously receive older ones without content.
 - **Some short data of older events stays in raw reads** — tool names, short metadata, and long strings of event kinds the plugin does not know, such as titles, stay in the emptied events. No history reader offers those events.
 - **Automatic titles use the available history** — generating a new title for a compacted Session no longer sees its first messages.
-- **Auto mode can miss replaced instructions** — [auto-review](../auto-review/README.md) summarizes the messages that a compaction replaced when it next reviews a response. When it has to read them again, after a restart or after the Session switched to Auto, they are empty, so its summary lacks the instructions and restrictions they held.
 - **Image files stay reachable** — attachments are stored outside the Session log, and the bundle does not touch them.
 
 <a id="dev-note"></a>
@@ -205,6 +206,6 @@ None; model requests are identical with and without the bundle.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, damages copies, and prepares stored Sessions in the background; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. Limits are replaced in the specs, so that small logs take the paths of large ones and can be compared with the same logs in memory. `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` and `event-pages.spec.ts` cover the copies, `packages/core/session/tests/paged-events.spec.ts` the event array.
+`tests/reduce.spec.ts` covers the cut and what emptied events keep; `tests/sparse-session.spec.ts` compares runs with and without the plugin over real storage, compaction, the Agent loop, queries, and a forked subagent, damages copies, and prepares stored Sessions in the background; `tests/auto-review.spec.ts` reviews tool calls after a compaction replaced the user's instructions; `tests/composition.spec.ts` composes the shipped `cordis.patch.yml`; `apps/web/tests/sparse-session.e2e.ts` switches the bundle on and off through the plugin manager while a page shows the Session. Limits are replaced in the specs, so that small logs take the paths of large ones and can be compared with the same logs in memory. `packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` and `event-pages.spec.ts` cover the copies, `packages/core/session/tests/paged-events.spec.ts` the event array.
 
 </details>

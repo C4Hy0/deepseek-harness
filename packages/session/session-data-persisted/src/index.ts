@@ -7,7 +7,7 @@
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { checkSessionLog, interruptedTurnClosers, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { CheckSessionLogResult, SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import type { CheckSessionLogResult, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import { appendInheritedSeedMarker, SESSION_DATA_CORRUPT, SessionDataService } from '@deepseek-ai/dsh-session-data'
 import type {
   ReadonlySessionData, SessionData, SessionDataCreateOptions, SessionDataReadOptions, SessionDataWriteOptions,
@@ -17,7 +17,6 @@ import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persis
 import type { SessionAccess, SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import type { CachedSnapshotOptions } from '@deepseek-ai/dsh-session-projection-cache'
 import { validateSessionLog } from '@deepseek-ai/dsh-session-store'
-import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { ReadonlyPersistedSessionData, PersistedSessionData } from './data.ts'
 
 /**
@@ -61,23 +60,10 @@ export class PersistedSessionDataService extends SessionDataService {
   }
 
   /** Open a stored Session through the persistence backend mounted in this service's domain; the caller owns the handle. */
-  private openHandle(id: SessionId, access: SessionAccess, signal: AbortSignal | undefined, complete = false): Promise<SessionHandle> {
+  private openHandle(id: SessionId, access: SessionAccess, signal: AbortSignal | undefined): Promise<SessionHandle> {
     const persistence = this.ctx.get('sessionPersistence')
     if (persistence === undefined) return Promise.reject(new SessionPersistenceNotFoundError(id))
-    return persistence.open(id, access, { ...signal === undefined ? {} : { signal }, ...complete ? { complete } : {} })
-  }
-
-  /**
-   * Read complete stored events from seq 0, also while a log reducer is registered.
-   * @param id - stored Session identity.
-   * @param end - number of events to read.
-   * @param signal - optional cancellation.
-   * @returns deeply frozen events; fewer than `end` when storage holds fewer.
-   */
-  async readCompleteEvents(id: SessionId, end: SessionLogOffset, signal?: AbortSignal): Promise<readonly SessionEvent[]> {
-    await using handle = await this.openHandle(id, 'read', signal, true)
-    const read = await handle.read(0, end, signal === undefined ? {} : { signal })
-    return read.eventState === 'shared-frozen' ? read.events : read.events.map(event => deepFreeze(event))
+    return persistence.open(id, access, signal === undefined ? {} : { signal })
   }
 
   /**

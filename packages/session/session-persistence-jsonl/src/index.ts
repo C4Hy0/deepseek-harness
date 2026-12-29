@@ -621,17 +621,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
     if (access === 'read') await this.tracker.closeCompletion(id)
     options?.signal?.throwIfAborted()
     const pending = this.tracker.pendingOf(id)
-    const view: StoredLogView = options?.complete === true ? 'complete' : access
     if (access === 'read') {
       if (pending !== undefined) {
         return this.tracker.adopt(new JsonlSessionHandle(this, id, pending.header, 'read', { cursor: 0, materialized: false, inheritedEventCount: pending.inheritedEventCount }))
       }
       let stored: StoredLog | CopiedLog
       try {
-        stored = await this.requireServedLog(id, view, options?.signal)
+        stored = await this.requireServedLog(id, access, options?.signal)
       } catch (error: unknown) {
         if (!(error instanceof JsonlGenerationSourceChangedError)) throw error
-        stored = await this.requireServedLog(id, view, options?.signal)
+        stored = await this.requireServedLog(id, access, options?.signal)
       }
       let state: StorageHandleState
       if (stored.status === 'prepared' || (stored.status === 'copied' && stored.isHistorical)) {
@@ -639,7 +638,6 @@ export class JsonlSessionPersistence extends SessionPersistence {
           cursor: 0,
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
-          complete: view === 'complete',
           primed: stored,
         }
       } else {
@@ -647,7 +645,6 @@ export class JsonlSessionPersistence extends SessionPersistence {
           cursor: 0,
           materialized: true,
           inheritedEventCount: stored.inheritedEventCount,
-          complete: view === 'complete',
         }
       }
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'read', state))
@@ -660,7 +657,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const resolved = await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
-      const prepared = await this.requireServedLog(id, view, options?.signal)
+      const prepared = await this.requireServedLog(id, access, options?.signal)
       options?.signal?.throwIfAborted()
       let stored: CurrentStoredLog | CopiedLog
       if (prepared.status === 'prepared') {
@@ -675,7 +672,6 @@ export class JsonlSessionPersistence extends SessionPersistence {
         tornTruncateTo: stored.tornTruncateTo,
         recoveredTail: stored.recoveredTail,
         inheritedEventCount: stored.inheritedEventCount,
-        complete: view === 'complete',
         primed: stored,
       }, lease))
     } catch (error) {

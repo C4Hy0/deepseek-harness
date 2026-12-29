@@ -58,7 +58,8 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时请
 | Web UI | 不显示。翻页到此为止，并提示“更早的消息不可用”，轮次导航也不列出这些轮次。起点移动或 bundle 切换时，已打开的页面会自行更新。 |
 | Session 查询、搜索以及使用它们的工具 | `readEvent` 和 `traceEvent` 返回 `SESSION_QUERY_EVENT_NOT_FOUND`；搜索和事件列表不包含它们。`readSession` 以 `historyStart` 报告起点。 |
 | ZIP 和 Markdown 导出 | 以 HTTP 状态 409 拒绝，因为结果看起来会像是完整的。如果完整 Session 的 ZIP 下载包含这样的子智能体，下载会在到达该子智能体时失败。 |
-| Session 数据和持久化句柄 | 返回保留 seq、类型、时间和结构但没有内容的事件，并以 `reduction.historyStart` 报告起点。 |
+| 内存中的 Session 事件和持久化句柄 | 返回保留 seq、类型、时间和结构但没有内容的事件，并以 `reduction.historyStart` 报告起点。 |
+| 调用 Session 或其数据的 `readEvents()` 的插件 | 得到完整事件。较早的事件为该次调用从已存储日志读取，不会留在内存中，因此例如 [auto-review](../auto-review/README.zh.md) 仍能得知压缩所替换的指令。 |
 | DeepSeek Session 日志上传 | 停在第一条尚未上传且已失去内容的事件处；关闭 bundle 后继续。 |
 
 投影和其他已注册状态，例如标题、token 用量、待办列表和子智能体目录，保持完整日志的值。分叉和分叉出的子智能体会得到完整的已存储历史，子级随后再次释放它。
@@ -194,9 +195,9 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时请
 - **新状态可能阻塞一次事件循环** —— 在副本生成之后注册的状态，或没有版本且其值依赖已移除内容的状态，会在首次读取时从已存储日志同步折叠。首次恢复压缩过的 Session 时，这也包括只有运行中的 Agent 才注册的状态。
 - **某些视图随轮次数量增长** —— 轮次大纲和类似投影为每个轮次保留一个条目，并在每个轮次复制全部条目，无论是否使用 bundle。一份 100,000 个轮次的日志用 168 s 完成准备，之后在 0.5 s 内打开；不使用 bundle 时，查看它会阻塞事件循环 130 s。
 - **在少见的 Node.js 构建上只有随附的解码器有界** —— 缺少 Node.js 的私有 Zstandard 接口时，每个压缩帧会整体解压。
+- **插件需要等待较早的事件** —— `readEvents()` 从已存储日志的开头解码到所请求范围的末尾；对于含 180 MB 文本的日志，读取全部 79,000 个事件用了 7 秒。同步读取事件的插件得到的较早事件没有内容。
 - **原始读取中仍有较早事件的少量数据** —— 工具名称、简短元数据，以及插件不了解的事件类型中的长字符串（例如标题）会留在清空后的事件里。没有任何历史读取方提供这些事件。
 - **自动标题使用可用的历史** —— 为压缩过的 Session 重新生成标题时，不再能看到最初的消息。
-- **Auto 模式可能遗漏被替换的指令** —— [auto-review](../auto-review/README.zh.md) 在下一次审查响应时总结压缩所替换的消息。如果它需要重新读取这些消息（重启之后，或 Session 切换到 Auto 之后），它们已是空的，因此其总结缺少其中的指令和限制。
 - **图片文件仍可访问** —— 附件存储在 Session 日志之外，此 bundle 不处理它们。
 
 <a id="dev-note"></a>
@@ -205,6 +206,6 @@ profile patch 会替换该行的整个 `config`，因此修改其他字段时请
 <details>
 <summary>维护者的工作上下文 — 点击展开</summary>
 
-`tests/reduce.spec.ts` 覆盖切分点以及清空后的事件保留什么；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop、查询和分叉子智能体上比较使用与不使用插件的运行，损坏副本，并在后台准备已存储的 Session；`tests/composition.spec.ts` 组合随附的 `cordis.patch.yml`；`apps/web/tests/sparse-session.e2e.ts` 在页面显示该 Session 时通过插件管理器启用和关闭 bundle。spec 会替换这些限制，使小日志走大日志的路径，并与内存中的同一份日志比较。`packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` 和 `event-pages.spec.ts` 覆盖副本，`packages/core/session/tests/paged-events.spec.ts` 覆盖事件数组。
+`tests/reduce.spec.ts` 覆盖切分点以及清空后的事件保留什么；`tests/sparse-session.spec.ts` 在真实存储、压缩、Agent loop、查询和分叉子智能体上比较使用与不使用插件的运行，损坏副本，并在后台准备已存储的 Session；`tests/auto-review.spec.ts` 在压缩替换了用户指令之后审查工具调用；`tests/composition.spec.ts` 组合随附的 `cordis.patch.yml`；`apps/web/tests/sparse-session.e2e.ts` 在页面显示该 Session 时通过插件管理器启用和关闭 bundle。spec 会替换这些限制，使小日志走大日志的路径，并与内存中的同一份日志比较。`packages/session/session-persistence-jsonl/tests/reduced-logs.spec.ts` 和 `event-pages.spec.ts` 覆盖副本，`packages/core/session/tests/paged-events.spec.ts` 覆盖事件数组。
 
 </details>

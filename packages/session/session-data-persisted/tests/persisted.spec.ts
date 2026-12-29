@@ -14,7 +14,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandle, SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { z } from 'zod'
 import { PersistedSessionData, ReadonlyPersistedSessionData } from '@deepseek-ai/dsh-session-data-persisted/src/data.ts'
@@ -356,43 +356,69 @@ describe('open for reading', () => {
 
   describe('a log whose older events lost their content', () => {
     const complete = [...turn(0), ...turn(2)]
-    const reduction = { historyStart: SessionLogOffset(2), states: {}, foldableStates: [], visitCompleteHistory: () => {} }
-    /** A backend whose ordinary handles serve reduced turns and whose `complete` handles serve the stored ones. */
+    const readCompleteHistory = vi.fn((from: number, to: number, _signal?: AbortSignal) => Promise.resolve(complete.slice(from, to)))
+    const reduction = {
+      historyStart: SessionLogOffset(2), states: {}, foldableStates: [], visitCompleteHistory: () => {}, readCompleteHistory,
+    }
+    beforeEach(() => { readCompleteHistory.mockClear() })
+    /** A backend whose handles serve reduced turns. */
     async function reducedBackend(raw: string) {
       const header = buildSessionHeader(id(raw))
       const reduced = complete.map(event => event.seq === 1 ? { ...event, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'user' } } } } as SessionEvent : event)
-      const open = vi.fn((_id: SessionId, _access: string, options: { complete?: boolean }) => Promise.resolve(options.complete === true
-        ? stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: structuredClone(complete).slice(0, 2) }))
-        : stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: structuredClone(reduced), reduction }))))
+      const open = vi.fn(() => Promise.resolve(
+        stubHandle(header, () => Promise.resolve({ eventState: 'detached', events: structuredClone(reduced), reduction }))))
       const create = vi.fn((childHeader: SessionHeader) => Promise.resolve(stubHandle(childHeader, () => Promise.reject(new Error('unread')), 4)))
-      return { ...await service({ open, create }), open, create }
+      return service({ open, create })
     }
 
     it.each(['read', 'write'] as const)('keeps the reduction on data opened for %s', async (mode) => {
       const { data } = await reducedBackend('kept')
       const opened = await data.open(id('kept'), { mode: mode as 'read' })
       expect(opened.reduction).toBe(reduction)
-      expect((await opened.readEvents())[1]?.data).toMatchObject({ reason: { kind: 'aborted' } })
+      expect(opened.snapshotEvents()[1]?.data).toMatchObject({ reason: { kind: 'aborted' } })
+    })
+
+    it('reads complete events of any range and keeps the reduced ones in memory', async () => {
+      const { data } = await reducedBackend('ranges')
+      const opened = await data.open(id('ranges'), { mode: 'read' })
+      const inMemory = opened.snapshotEvents()
+      expect(await opened.readEvents(SessionLogOffset(2))).toEqual(complete.slice(2))
+      expect(readCompleteHistory).not.toHaveBeenCalled()
+      expect(await opened.readEvents()).toEqual(complete)
+      expect(await opened.readEvents(SessionLogOffset(1), SessionLogOffset(3))).toEqual(complete.slice(1, 3))
+      expect(await opened.readEvents(SessionLogOffset(0), SessionLogOffset(1))).toEqual(complete.slice(0, 1))
+      expect(readCompleteHistory.mock.calls).toEqual([[0, 2], [1, 2], [0, 1]])
+      expect(opened.reduction).toBe(reduction)
+      expect(opened.snapshotEvents()).toBe(inMemory)
+    })
+
+    it('rejects a read of older events that storage cannot supply, and leaves out events appended meanwhile', async () => {
+      const { data } = await reducedBackend('appended')
+      const opened = await data.open(id('appended'), { mode: 'write' })
+      readCompleteHistory.mockRejectedValueOnce(new Error('storage is gone'))
+      await expect(opened.readEvents()).rejects.toThrow('storage is gone')
+      const reading = opened.readEvents()
+      opened.append(turn(4))
+      expect(await reading).toEqual(complete)
     })
 
     it('restores the complete events once and tells consumers to read them again', async () => {
-      const { ctx, data, open } = await reducedBackend('restored')
+      const { ctx, data } = await reducedBackend('restored')
       const changed: unknown[] = []
       ctx.on('session-data/history-changed', (changedId) => { changed.push(changedId) })
       const opened = await data.open(id('restored'), { mode: 'read' })
       await Promise.all([opened.restoreHistory?.(), opened.restoreHistory?.()])
       await opened.restoreHistory?.()
-      expect(open).toHaveBeenCalledTimes(2)
-      expect(open.mock.lastCall?.[2]).toEqual({ complete: true })
+      expect(readCompleteHistory).toHaveBeenCalledExactlyOnceWith(0, 2)
       expect(opened.reduction).toBeUndefined()
-      expect(await opened.readEvents()).toEqual(complete)
+      expect(opened.snapshotEvents()).toEqual(complete)
       expect(changed).toEqual(['restored'])
     })
 
     it('keeps the reduction when storage cannot be read, and a newer reduction when one arrived meanwhile', async () => {
-      const { data, open } = await reducedBackend('unreadable')
+      const { data } = await reducedBackend('unreadable')
       const opened = await data.open(id('unreadable'), { mode: 'read' })
-      open.mockRejectedValueOnce(new Error('storage is gone'))
+      readCompleteHistory.mockRejectedValueOnce(new Error('storage is gone'))
       await expect(opened.restoreHistory?.()).rejects.toThrow('storage is gone')
       expect(opened.reduction).toBe(reduction)
       const newer = { ...reduction }
@@ -405,8 +431,10 @@ describe('open for reading', () => {
     it('forks from the complete stored events', async () => {
       const { data } = await reducedBackend('forked')
       const opened = await data.open(id('forked'), { mode: 'read' })
-      const child = await opened.fork(id('forked-child'), { at: SessionSeq(3) })
+      const { signal } = new AbortController()
+      const child = await opened.fork(id('forked-child'), { at: SessionSeq(3), signal })
       expect((await child.readEvents()).slice(0, 4)).toEqual(complete)
+      expect(readCompleteHistory).toHaveBeenCalledExactlyOnceWith(0, 2, signal)
     })
   })
 

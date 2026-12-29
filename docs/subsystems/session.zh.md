@@ -542,6 +542,7 @@ interface Session {
   /**
    * Read an immutable snapshot of a half-open event sequence range.
    * The range is captured when the call starts; later appends do not change the result.
+   * Content that is no longer in memory is read from storage; the promise rejects when storage cannot supply it.
    * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
    * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
    * @returns a frozen array of the selected deeply frozen events.
@@ -737,6 +738,7 @@ declare class Session implements SessionInterface {
   /**
      * Read an immutable snapshot of a half-open event sequence range.
      * The range is captured when the call starts; later appends do not change the result.
+     * Content that is no longer in memory is read from storage; the promise rejects when storage cannot supply it.
      * @param fromSeq - non-negative inclusive sequence number; defaults to the log start.
      * @param toSeqExclusive - non-negative exclusive sequence number; defaults to the current end.
      * @returns a frozen array of the selected deeply frozen events.
@@ -945,10 +947,11 @@ interface ReadonlySessionData {
   /** Events read from storage, excluding in-memory interrupted-turn closers; only data opened for reading has it. */
   readonly persistedEventCount?: SessionLogOffset
   /**
-   * Read an immutable snapshot of a half-open event range.
+   * Read an immutable snapshot of a half-open event range. Every event is complete, also below the `historyStart` of
+   * {@link reduction}: content that is no longer in memory is read from storage and not kept.
    * @param fromSeq - inclusive start; defaults to 0.
    * @param toSeqExclusive - exclusive end; defaults to {@link seq}.
-   * @returns a frozen array of deeply frozen events.
+   * @returns a frozen array of deeply frozen events; rejects when content has to be read and storage cannot supply it.
    */
   readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>
   /**

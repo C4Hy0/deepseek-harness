@@ -157,7 +157,7 @@ const historyStart = (session: Session): number => session.readonlyView().reduct
 async function reduced(session: Session): Promise<void> {
   await vi.waitFor(async () => {
     expect(historyStart(session)).toBeGreaterThan(0)
-    expect(JSON.stringify(await session.readEvents())).not.toContain(SECRET)
+    expect(JSON.stringify(session.snapshotEvents())).not.toContain(SECRET)
   })
 }
 
@@ -271,7 +271,7 @@ describe('a stored Session', () => {
     expect(warnings).not.toHaveBeenCalled()
     expect(opened.reduction?.historyStart).toBe(start)
     expect(JSON.stringify(await opened.readEvents())).toContain('after the copy')
-    expect(JSON.stringify(await opened.readEvents())).not.toContain(SECRET)
+    expect(JSON.stringify(opened.snapshotEvents())).not.toContain(SECRET)
     expect(await storedLogs(root)).toEqual(before)
 
     const { agent: resumed } = await ctx.agents.resume({ resumeSessionId: SessionId('copied'), agentOptions })
@@ -305,7 +305,7 @@ describe('a stored Session', () => {
       apply: (text: string, event) => event.type === 'user/message' ? `${text}|${JSON.stringify(event.data.content)}` : text,
     })
     expect(agent.session.readonlyView().getState('promptText')?.value).toContain(`${SECRET} question`)
-    expect(JSON.stringify(await agent.session.readEvents())).not.toContain(SECRET)
+    expect(JSON.stringify(agent.session.snapshotEvents())).not.toContain(SECRET)
   })
 
   it.each([
@@ -324,7 +324,7 @@ describe('a stored Session', () => {
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
     const opened = await ctx.sessionData.open(SessionId('conversation'), { mode: 'read' })
     expect(opened.reduction?.historyStart).toBeGreaterThan(0)
-    expect(JSON.stringify(await opened.readEvents())).not.toContain(SECRET)
+    expect(JSON.stringify(opened.snapshotEvents())).not.toContain(SECRET)
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('is not used, and a new one will be made'))
     await vi.waitFor(async () => { expect(await readFile(copy).catch(() => damaged)).not.toEqual(damaged) })
   })
@@ -415,7 +415,9 @@ describe('switching the plugin', () => {
 
   it('off keeps a Session usable when its history cannot be read back', async () => {
     const { ctx, agent, plugin } = await converse(await temporaryRoot(), true)
-    vi.spyOn(ctx.sessionPersistence.constructor.prototype as { open(): Promise<never> }, 'open').mockRejectedValue(new Error('disk error'))
+    const { reduction } = agent.session.readonlyView()
+    if (reduction === undefined) throw new Error('the Session is reduced')
+    vi.spyOn(reduction, 'readCompleteHistory').mockRejectedValue(new Error('disk error'))
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
     await plugin?.dispose()
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('shows its older history only after it is closed and opened again'))

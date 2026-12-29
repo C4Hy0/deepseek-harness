@@ -163,7 +163,10 @@ describe('states over a reduced log', () => {
       eventState: 'detached',
     }, {
       checkpoint,
-      reduction: { historyStart: SessionLogOffset(HISTORY), states: {}, foldableStates: [], visitCompleteHistory, ...reduction },
+      reduction: {
+        historyStart: SessionLogOffset(HISTORY), states: {}, foldableStates: [],
+        visitCompleteHistory, readCompleteHistory: () => Promise.resolve([]), ...reduction,
+      },
     })
     return { data, visitCompleteHistory }
   }
@@ -273,7 +276,8 @@ describe('states over a reduced log', () => {
     const data = replay(ctx, 'live', 5, {})
     expect(data.getState('test/sum')?.value).toBe(15)
     data.replaceHistory?.([{ ...turnStart(0), data: { turn: 0 } } as SessionEvent], {
-      historyStart: SessionLogOffset(1), states: {}, foldableStates: [], visitCompleteHistory: () => {},
+      historyStart: SessionLogOffset(1), states: {}, foldableStates: [],
+      visitCompleteHistory: () => {}, readCompleteHistory: () => Promise.resolve([]),
     })
     data.append([turnStart(5)])
     expect(data.getState('test/sum')?.value).toBe(21)

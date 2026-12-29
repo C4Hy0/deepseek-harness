@@ -4,8 +4,8 @@
  * @module @deepseek-ai/dsh-session-data-persisted/data
  */
 
-import { SessionLogOffset } from '@deepseek-ai/dsh-session'
-import type { CheckSessionLogResult, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
+import { replaceEventPrefix, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { CheckSessionLogResult, SessionEvent, SessionHistoryReduction, SessionId } from '@deepseek-ai/dsh-session'
 import { buildForkCreation, ReadonlyArraySessionData } from '@deepseek-ai/dsh-session-data'
 import type { SessionData, SessionForkOptions } from '@deepseek-ai/dsh-session-data'
 import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
@@ -57,6 +57,20 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
     if (options.persistedEventCount !== undefined) this.persistedEventCount = options.persistedEventCount
   }
 
+  /** Events that lost their content in memory are read from storage and not kept. */
+  override async readEvents(
+    fromSeq: SessionLogOffset = SessionLogOffset(0),
+    toSeqExclusive: SessionLogOffset = this.seq,
+  ): Promise<readonly SessionEvent[]> {
+    const { reduction } = this
+    // Taken before the first await, so that later appends stay out.
+    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+    const held = this.snapshotEvents(fromSeq, toSeqExclusive)
+    if (reduction === undefined || fromSeq >= reduction.historyStart) return held
+    const end = SessionLogOffset(Math.min(toSeqExclusive, reduction.historyStart))
+    return Object.freeze(replaceEventPrefix(await reduction.readCompleteHistory(fromSeq, end), held))
+  }
+
   /**
    * Append to the owned handle only the events it has not stored: the seed,
    * inherited or resume markers, and recovery closers buffered before the
@@ -90,7 +104,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
   override async fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData> {
     // The child's log continues the stored history, so it needs the content this data no longer holds.
     const complete = this.reduction === undefined || this.reduction.historyStart === 0
-      ? [] : await this.persistence.readCompleteEvents(this.header.id, this.reduction.historyStart, options.signal)
+      ? [] : await this.reduction.readCompleteHistory(SessionLogOffset(0), this.reduction.historyStart, options.signal)
     const { header, options: creation } = buildForkCreation(this, childId, options, complete)
     return await this.service.create(header, creation)
   }
@@ -102,7 +116,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
   private async readHistoryAgain(): Promise<void> {
     const { reduction } = this
     if (reduction === undefined || reduction.historyStart === 0) return
-    const complete = await this.persistence.readCompleteEvents(this.header.id, reduction.historyStart)
+    const complete = await reduction.readCompleteHistory(SessionLogOffset(0), reduction.historyStart)
     // A reduction that replaced this one meanwhile owns the events now.
     if (this.reduction !== reduction) return
     this.replaceHistory(complete, undefined)

@@ -110,7 +110,7 @@ class LiveSession {
     const data = session.readonlyView()
     // Content may leave memory only after storage holds it.
     if (signal.aborted || !await ctx.sessions.flush(session)) return
-    const renew = this.isChanged || (this.isShort && !isPagedEvents(await data.readEvents()))
+    const renew = this.isChanged || (this.isShort && data.stored === undefined)
     this.isChanged = false
     this.isShort = false
     const prepared = await registration.prepare(session.id, { signal, isBackground: true, renew })

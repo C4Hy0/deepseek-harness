@@ -94,8 +94,8 @@ async function store(ctx: Context, events = complete): Promise<void> {
   for (let start = 0; start < events.length; start += 100) await handle.append(events.slice(start, start + 100))
 }
 
-async function read(ctx: Context, options: { access?: 'read' | 'write'; complete?: boolean } = {}) {
-  await using handle = await ctx.sessionPersistence.open(header.id, options.access ?? 'read', options)
+async function read(ctx: Context, options: { access?: 'read' | 'write' } = {}) {
+  await using handle = await ctx.sessionPersistence.open(header.id, options.access ?? 'read')
   return await handle.read()
 }
 
@@ -110,7 +110,7 @@ describe.each(['none', 'zstd'] as const)('a %s log', (compression) => {
   const appended = turns(400, 1)
 
   describe.each([['held in memory', HELD, false], ['read in pages', PAGED, true]] as const)('%s', (_mode, memory, isPaged) => {
-    it('is served reduced to readers and complete on request, and its copy later serves readers and writers', async () => {
+    it('is served reduced to readers with access to its complete history, and its copy later serves readers and writers', async () => {
       const ctx = await backend(compression)
       await store(ctx)
       const before = await readFile(path())
@@ -120,9 +120,13 @@ describe.each(['none', 'zstd'] as const)('a %s log', (compression) => {
       expect(first.events).toEqual(complete.map(withoutText))
       expect(first.reduction).toMatchObject({ historyStart: START, foldableStates: ['kept'] })
       expect(completeHistory(first.reduction)).toEqual(complete.slice(0, START))
-      const whole = await read(ctx, { complete: true })
-      expect(whole.events).toEqual(complete)
-      expect(isPagedEvents(whole.events)).toBe(isPaged)
+      const older = (from: number, to: number) => first.reduction?.readCompleteHistory(SessionLogOffset(from), SessionLogOffset(to))
+      const whole = await older(0, START)
+      expect(whole).toEqual(complete.slice(0, START))
+      expect(isPagedEvents(whole ?? [])).toBe(isPaged)
+      expect(whole?.every(event => Object.isFrozen(event) && Object.isFrozen(event.data))).toBe(true)
+      expect(await older(100, 200)).toEqual(complete.slice(100, 200))
+      expect(await older(7, 7)).toEqual([])
 
       await registration.prepare(header.id)
       expect(await copyNames()).toHaveLength(1)
@@ -235,6 +239,7 @@ describe.each(['none', 'zstd'] as const)('a %s log', (compression) => {
       const ctx = await backend(compression)
       await store(ctx)
       const registration = register(ctx, reducer(memory))
+      const { reduction } = await read(ctx)
       const revision = async (): Promise<unknown> => (await ctx.sessionPersistence.stat(header.id))?.revision
       const reducedRevision = await revision()
       await registration.prepare(header.id)
@@ -248,6 +253,8 @@ describe.each(['none', 'zstd'] as const)('a %s log', (compression) => {
       await registration.dispose()
       const released = await read(ctx)
       expect([released.events.length, released.reduction, isPagedEvents(released.events)]).toEqual([complete.length, undefined, false])
+      // Data that still holds a reduction reads its history without the reducer.
+      expect(await reduction?.readCompleteHistory(SessionLogOffset(0), SessionLogOffset(START))).toEqual(complete.slice(0, START))
       // Pages that a reader still holds outlive their file.
       expect(suspended.events[1]?.data).toEqual(complete[1]?.data)
     })
@@ -466,8 +473,23 @@ describe('a reducer registration', () => {
     const path = logPath(join(root, 'sessions'), '/work', header.id, 'none')
     const text = await readFile(path, 'utf8')
     await writeFile(path, text.split('\n').slice(0, 7).join('\n') + '\n')
+    const later = (from: number, to: number, signal?: AbortSignal) =>
+      reduction?.readCompleteHistory(SessionLogOffset(from), SessionLogOffset(to), signal)
     expect(() => completeHistory(reduction)).toThrow(`stores 6 events, fewer than the ${String(START)} to read`)
+    await expect(later(2, START)).rejects.toMatchObject({ code: 'SESSION_HISTORY_INCOMPLETE' })
+    expect(await later(2, 6)).toEqual(complete.slice(2, 6))
     await rm(path)
     expect(() => completeHistory(reduction)).toThrow(expect.objectContaining({ code: 'ENOENT' }))
+    await expect(later(2, 6)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('stops reading complete history when the caller gives up', async () => {
+    const ctx = await backend('none')
+    await store(ctx)
+    register(ctx, reducer(HELD))
+    const { reduction } = await read(ctx)
+    const reason = new Error('no longer needed')
+    const reading = reduction?.readCompleteHistory(SessionLogOffset(0), SessionLogOffset(START), AbortSignal.abort(reason))
+    await expect(reading).rejects.toBe(reason)
   })
 })

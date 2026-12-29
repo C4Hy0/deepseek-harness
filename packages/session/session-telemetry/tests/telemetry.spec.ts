@@ -330,7 +330,8 @@ describe('SessionTelemetryCoordinator on-demand capture', () => {
     appendTurn(session)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.readonlyView().replaceHistory?.([], {
-      historyStart: SessionLogOffset(2), states: {}, foldableStates: [], visitCompleteHistory: () => {},
+      historyStart: SessionLogOffset(2), states: {}, foldableStates: [],
+      visitCompleteHistory: () => {}, readCompleteHistory: () => Promise.resolve([]),
     })
     coordinator.captureSession(session)
     expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([2])

@@ -12919,7 +12919,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionHistoryReduction',
-    declaration: 'export interface SessionHistoryReduction extends SessionLogReduction {\n    visitCompleteHistory(visit: (event: SessionEvent) => void): void;\n}',
+    declaration: 'export interface SessionHistoryReduction extends SessionLogReduction {\n    visitCompleteHistory(visit: (event: SessionEvent) => void): void;\n    readCompleteHistory(fromSeq: SessionLogOffset, toSeqExclusive: SessionLogOffset, signal?: AbortSignal): Promise<readonly SessionEvent[]>;\n}',
   },
   {
     name: 'SessionId',
@@ -13071,7 +13071,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionPersistenceOpenOptions',
-    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n    readonly complete?: boolean;\n}',
+    declaration: 'export interface SessionPersistenceOpenOptions {\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'SessionPersistenceReserveDeletionOptions',

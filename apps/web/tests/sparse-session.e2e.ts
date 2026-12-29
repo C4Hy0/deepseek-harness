@@ -144,6 +144,18 @@ it('shows Sessions from the copies that the plugin prepared in the background', 
     await page.locator('[role="treeitem"]').first().click()
     await page.locator('[role="treeitem"]').nth(1).click()
     await page.getByText(prompt(TURNS).slice(0, 24)).first().waitFor({ timeout: 20_000 })
+    // Only the last page is loaded, and the turn rail already leaves out the turns that cannot be shown. The summary
+    // keeps the last replaced turn.
+    expect(await page.getByRole('button', { name: 'Load earlier' }).count()).toBe(1)
+    const marks = page.getByRole('navigation', { name: 'Turn navigation' }).getByRole('button')
+    await marks.first().waitFor({ timeout: 20_000 })
+    const firstMark = async (): Promise<string | null> => {
+      await marks.first().evaluate((mark) => {
+        for (let node = mark.parentElement; node !== null && node.tagName !== 'NAV'; node = node.parentElement) node.scrollTop = 0
+      })
+      return await marks.first().getAttribute('aria-label')
+    }
+    await expect.poll(firstMark, { timeout: 20_000 }).toBe(`Load and jump to turn ${String(TURNS / 2)}`)
 
     await plugin.dispose()
     expect(await readdir(directory)).toEqual([])

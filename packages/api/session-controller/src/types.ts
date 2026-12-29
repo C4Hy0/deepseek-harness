@@ -529,6 +529,8 @@ export type SessionAssistantStreamFrame =
 export interface SessionPage {
   readonly records: readonly SessionHistoryRecord[]
   readonly hasMore: boolean
+  /** Seq of the oldest event any page offers, when the Host leaves out older history; otherwise absent. */
+  readonly historyStart?: number
 }
 
 /** Complete opening window followed by ordered durable events and opted-in assistant frames. */
@@ -539,6 +541,8 @@ export type SessionFollowFrame =
     readonly cursor: number
     readonly records: readonly SessionHistoryRecord[]
     readonly hasMore: boolean
+    /** See {@link SessionPage.historyStart}. */
+    readonly historyStart?: number
     readonly projections: SessionProjectionBaseline
     readonly assistantStream?: SessionAssistantStreamBaseline
   }

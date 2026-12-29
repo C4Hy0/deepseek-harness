@@ -55,6 +55,21 @@ describe('mergeTurnRailItems', () => {
     expect(mergeTurnRailItems([loadedItem(2)], outline).map(item => item.turn)).toEqual([1, 2, 3])
   })
 
+  it('leaves them out before the history is loaded, and keeps the turn the start cuts until then', () => {
+    const outline = [
+      { turn: 1, seq: 0, prompt: 'gone', response: 'gone' },
+      { turn: 2, seq: 8, prompt: 'cut inside', response: '' },
+      { turn: 3, seq: 16, prompt: 'later', response: '' },
+    ]
+    const turnsFrom = (start: number, hasMore: boolean) =>
+      mergeTurnRailItems([], outline, start, hasMore).map(item => item.turn)
+    expect(turnsFrom(12, true)).toEqual([2, 3])
+    expect(turnsFrom(12, false)).toEqual([3])
+    // A start on a turn boundary cuts no turn; one inside the last turn cuts that turn.
+    expect(turnsFrom(16, true)).toEqual([3])
+    expect(turnsFrom(20, true)).toEqual([3])
+  })
+
   it('passes loaded turns through when the outline is absent or lagging', () => {
     expect(mergeTurnRailItems([loadedItem(7)], undefined)).toEqual([
       { turn: 7, prompt: 'p7', response: 'r7', anchor: { kind: 'loaded', key: 'anchor-7' } },

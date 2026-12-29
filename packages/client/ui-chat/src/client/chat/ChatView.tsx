@@ -89,9 +89,12 @@ export function ChatView({
   // Conversation keeps the whole-log outline out: it points into the withheld history.
   const turnOutline = useProjection('turnOutline')
   const historyStartSeq = useSession(s => s.historyStartSeq)
+  const openState = useSession(s => s.openState)
+  // Only an open Session knows where its available history starts, and only it can load an outline turn.
+  const showsOutline = openState === 'open' && !inheritedFolded
   const railItems = useMemo(
-    () => mergeTurnRailItems(turnNavigationItems, inheritedFolded ? undefined : turnOutline, historyStartSeq),
-    [turnNavigationItems, turnOutline, inheritedFolded, historyStartSeq],
+    () => mergeTurnRailItems(turnNavigationItems, showsOutline ? turnOutline : undefined, historyStartSeq, hasMore),
+    [turnNavigationItems, turnOutline, showsOutline, historyStartSeq, hasMore],
   )
   // Original project directory: path summaries display relative to it.
   const cwd = useSession(s => s.cwd)
@@ -131,7 +134,6 @@ export function ChatView({
     const timer = setTimeout(() => { setMotionTail(false) }, MOTION_TAIL_MS)
     return () => { clearTimeout(timer) }
   }, [running, deferCompletedTurns])
-  const openState = useSession(s => s.openState)
   const openError = useSession(s => s.openError)
   const loadingOlder = useSession(s => s.loadingOlder)
   const historyLoadStatus = useSession(s => s.historyLoadStatus)

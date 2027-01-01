@@ -131,7 +131,8 @@ it('shows Sessions from the copies that the plugin prepared in the background', 
     const stored = await storedLog(scaffold.persistenceRoot, sessionId)
     const directory = await mkdtemp(join(tmpdir(), 'dsh-web-sparse-session-'))
     onTestFinished(() => rm(directory, { recursive: true, force: true }))
-    const plugin = await ctx.plugin(SparseSession, { directory, delayMs: 0 })
+    const plugin = ctx.use(SparseSession, { directory, delayMs: 0 })
+    await plugin
     await vi.waitFor(async () => {
       expect((await readdir(directory).catch(() => [])).filter(name => name.endsWith('.pages'))).toHaveLength(1)
     }, { timeout: 20_000 })

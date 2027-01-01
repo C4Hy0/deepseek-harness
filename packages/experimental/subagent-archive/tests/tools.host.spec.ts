@@ -55,17 +55,18 @@ async function boot({ archive = true } = {}) {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(JsonlPersistence, { root })
-  await ctx.plugin(AgentLoop, {})
-  await ctx.plugin(TestSessionQuery)
+  await ctx.use(JsonlPersistence, { root })
+  await ctx.use(AgentLoop, {})
+  await ctx.use(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 8 })
-  await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
+  await ctx.use(SubagentRuntime, { maxActiveSubagents: 8 })
+  await ctx.use(SubagentSpawn, { providerName: 'spawn' })
   const adapter = new Replies()
   ctx.llm.registerAdapter(['mock'], adapter)
   const resolveAgent = vi.fn()
   ctx.provide('sessionController', { resolveAgent } as never)
-  const plugin = archive ? await ctx.plugin(SubagentArchive) : undefined
+  const plugin = archive ? ctx.use(SubagentArchive) : undefined
+  await plugin
   // The tools open no Session.
   cleanups.push(() => { expect(resolveAgent).not.toHaveBeenCalled(); return Promise.resolve() })
   const lead = (await ctx.agents.create({ sessionId: SessionId('lead-session'), agentOptions })).agent

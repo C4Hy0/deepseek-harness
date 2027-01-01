@@ -53,17 +53,18 @@ async function host(root: string, { archive = true, query = true } = {}) {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(JsonlPersistence, { root })
-  await ctx.plugin(AgentLoop, {})
-  if (query) await ctx.plugin(TestSessionQuery)
+  await ctx.use(JsonlPersistence, { root })
+  await ctx.use(AgentLoop, {})
+  if (query) await ctx.use(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 8 })
-  await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
+  await ctx.use(SubagentRuntime, { maxActiveSubagents: 8 })
+  await ctx.use(SubagentSpawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['mock'], new Replies())
   const resumeAgent = async (id: SessionId): Promise<Agent> => (await ctx.agents.resume({ resumeSessionId: id, agentOptions })).agent
   const resolveAgent = vi.fn(async (id: SessionId) => ({ agent: await resumeAgent(id) }))
   ctx.provide('sessionController', { resolveAgent } as never)
-  const plugin = archive ? await ctx.plugin(SubagentArchive) : undefined
+  const plugin = archive ? ctx.use(SubagentArchive) : undefined
+  await plugin
   return { ctx, plugin, resolveAgent, resumeAgent }
 }
 

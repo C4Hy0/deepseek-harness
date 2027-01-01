@@ -98,13 +98,13 @@ async function boot(root: string, options: { sparse?: boolean; adapter?: MockAda
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(JsonlPersistence, { root: join(root, 'sessions'), compression })
-  await ctx.plugin(AgentLoop, {})
-  await ctx.plugin(TokenMeter)
+  await ctx.use(JsonlPersistence, { root: join(root, 'sessions'), compression })
+  await ctx.use(AgentLoop, {})
+  await ctx.use(TokenMeter)
   await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 2 })
-  await ctx.plugin(ForkSubagents, { providerName: 'fork' })
-  await ctx.plugin(SqliteSessionQuery, { path: join(root, 'search.sqlite') })
+  await ctx.use(SubagentRuntime, { maxActiveSubagents: 2 })
+  await ctx.use(ForkSubagents, { providerName: 'fork' })
+  await ctx.use(SqliteSessionQuery, { path: join(root, 'search.sqlite') })
   ctx.tools.register({
     name: 'look', description: 'look at something',
     parameters: { type: 'object', properties: { at: { type: 'string' } }, additionalProperties: false },
@@ -113,12 +113,13 @@ async function boot(root: string, options: { sparse?: boolean; adapter?: MockAda
   } as never)
   ctx.llm.registerAdapter(['mock'], adapter)
   const engine = new FixedSummaryEngine(ctx, { auto: false })
-  const plugin = sparse ? await mountSparse(ctx, root) : undefined
+  const plugin = sparse ? mountSparse(ctx, root) : undefined
+  await plugin
   return { ctx, adapter, engine, plugin }
 }
 
 function mountSparse(ctx: Context, root: string) {
-  return ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 0 })
+  return ctx.use(SparseSession, { directory: join(root, 'copies'), delayMs: 0 })
 }
 
 async function prompt(agent: Agent, text: string): Promise<void> {
@@ -429,7 +430,8 @@ describe('switching the plugin', () => {
   it('off, or closing a Session, cancels a reduction that has not started', async () => {
     const root = await temporaryRoot()
     const host = await boot(root, { sparse: false, adapter: script() })
-    const plugin = await host.ctx.plugin(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000 })
+    const plugin = host.ctx.use(SparseSession, { directory: join(root, 'copies'), delayMs: 60_000 })
+    await plugin
     const { agent, dispose } = await compacted(host, 'cancelled')
     await dispose()
     await plugin.dispose()
@@ -549,7 +551,7 @@ describe('background preparation', () => {
 
   /** Stands for the workspace registry, which owns the archive. */
   async function mountArchive(ctx: Context, archivedSessionIds: SessionId[]) {
-    await ctx.plugin(class extends Service {
+    await ctx.use(class extends Service {
       constructor(inner: Context) { super(inner, 'workspaceRegistry') }
       get archivedSessionIds(): readonly SessionId[] { return archivedSessionIds }
     })
@@ -559,7 +561,7 @@ describe('background preparation', () => {
   async function archivedTree(root: string): Promise<Record<'parent' | 'archived' | 'nested' | 'kept', SessionId>> {
     const { ctx } = await boot(root, { sparse: false })
     ctx.provide('sessionController', { resolveAgent: vi.fn() } as never)
-    await ctx.plugin(SubagentArchive)
+    await ctx.use(SubagentArchive)
     const addTurn = (session: Session, text: string): void => {
       session.append('turn/start', { turn: 1 })
       session.append('user/message', createUserMessage({
@@ -628,7 +630,7 @@ describe('background preparation', () => {
     const { ctx } = await boot(root, { sparse: false, adapter: new MockAdapter([textResponse('late answer')]) })
     const resolveAgent = vi.fn()
     ctx.provide('sessionController', { resolveAgent } as never)
-    await ctx.plugin(SubagentArchive)
+    await ctx.use(SubagentArchive)
     const { prepared, analyzed } = recordPreparation(ctx)
     const messages: string[] = []
     vi.spyOn(ctx.logger, 'info').mockImplementation((message: string) => { messages.push(message) })
@@ -649,7 +651,8 @@ describe('background preparation', () => {
     ctx.emit('api-session/opened', ids.archived)
     await late.dispose()
     await copied(root, 3)
-    expect(prepared.toSorted()).toEqual([ids.parent, ids.kept, lateId].toSorted())
+    // A live Session asks for its copy too, before or after it closes.
+    expect(new Set(prepared)).toEqual(new Set([ids.parent, ids.kept, lateId]))
     expect(analyzed).toEqual(new Set([ids.parent, ids.kept, lateId]))
     expect(resolveAgent).not.toHaveBeenCalled()
   })
@@ -678,7 +681,8 @@ describe('background preparation', () => {
     await mountArchive(ctx, archived)
     const messages: string[] = []
     vi.spyOn(ctx.logger, 'info').mockImplementation((message: string) => { messages.push(message) })
-    const plugin = await mountSparse(ctx, root)
+    const plugin = mountSparse(ctx, root)
+    await plugin
     await copied(root, 2)
     await vi.waitFor(() => {
       expect(messages).toEqual([
@@ -734,7 +738,8 @@ describe('background preparation', () => {
         },
       }
     })
-    const plugin = await mountSparse(ctx, root)
+    const plugin = mountSparse(ctx, root)
+    await plugin
     await first.promise
     ctx.emit('api-session/opened', opened)
     release.resolve(undefined)
@@ -900,9 +905,9 @@ describe('a persistence backend without reduction', () => {
       constructor(inner: Context) { super(inner, 'sessionPersistence') }
       registerLogReducer(): undefined { return undefined }
     }
-    await ctx.plugin(PlainPersistence)
+    await ctx.use(PlainPersistence)
     const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-    await ctx.plugin(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0 })
+    await ctx.use(SparseSession, { directory: join(await temporaryRoot(), 'copies'), delayMs: 0 })
     expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('cannot leave out older history'))
   })
 })

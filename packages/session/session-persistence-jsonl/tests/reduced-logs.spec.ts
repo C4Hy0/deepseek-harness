@@ -458,7 +458,8 @@ describe('a reducer registration', () => {
   it('ends with the plugin that made it, and admits only one at a time', async () => {
     const ctx = await backend('zstd')
     await store(ctx)
-    const fiber = await ctx.plugin({ name: 'reducer', inject: ['sessionPersistence'], apply: (inner: Context) => { register(inner, reducer(HELD)) } })
+    const fiber = ctx.use({ name: 'reducer', inject: ['sessionPersistence'], apply: (inner: Context) => { register(inner, reducer(HELD)) } })
+    await fiber
     expect(() => register(ctx, reducer(HELD))).toThrow('already has a log reducer')
     expect((await read(ctx)).reduction?.historyStart).toBe(START)
     await fiber.dispose()

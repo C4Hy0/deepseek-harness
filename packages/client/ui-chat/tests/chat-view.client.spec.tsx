@@ -615,6 +615,7 @@ function makeHarness(
     loadOlder,
     consumeOlder,
     loadThrough,
+    trimOlder: vi.fn(),
     loadImage: vi.fn(() => Promise.reject(new Error('not used'))),
     chatScroll,
     forkAt,

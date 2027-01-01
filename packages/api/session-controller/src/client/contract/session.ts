@@ -170,6 +170,12 @@ export interface ISession {
    */
   loadThrough(seq: SessionSeq): Promise<void>
   /**
+   * Drop the older part of a long open window, so that a Session that stays on screen does not grow without limit.
+   * Does nothing below 200 messages or while history loads. The last page stays, by the minima of loadOlder;
+   * loadOlder and loadThrough read the dropped events from the Host again.
+   */
+  trimOlder(): void
+  /**
    * Execute one slash-command line against this session's agent — pure
    * admission semantics (the host executor durably logs the lifecycle).
    * @param line - the full command line, leading slash included.

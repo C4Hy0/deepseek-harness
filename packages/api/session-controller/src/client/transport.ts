@@ -203,6 +203,15 @@ export class SessionEventStream extends RemoteJournalStream<
     this.releaseBefore(firstSeq)
   }
 
+  /**
+   * Forget everything before the published window; later pages before it come from the Host.
+   * @param firstSeq - seq of the first entry the window still shows.
+   */
+  dropOlder(firstSeq: number): void {
+    this.buffered.records = []
+    this.releaseBefore(firstSeq)
+  }
+
   /** @inheritdoc */
   protected override async * follow(
     request: ClientSessionPageRequest,

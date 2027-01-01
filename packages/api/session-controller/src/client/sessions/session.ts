@@ -65,6 +65,9 @@ export const PAGE_MESSAGES = 50
 
 const HISTORY_PAGE_OPTIONS = { maxMessages: 500, turnWindow: { minMessages: PAGE_MESSAGES, minTurns: 2 } }
 
+/** Messages an open window holds before {@link Session.trimOlder} drops all but its last page. */
+const TRIM_MESSAGES = 200
+
 /** Minimum messages per page while a turn jump loops backwards. */
 export const JUMP_PAGE_MESSAGES = 200
 
@@ -726,6 +729,21 @@ export class Session implements SessionFace {
    * without a request. Applies only to an open window longer than one page with no paging in progress.
    */
   bufferOlder(): void {
+    this.keepLastPage((events, older, firstSeq) => { events.bufferOlder(older, firstSeq, this.hasMore) })
+  }
+
+  trimOlder(): void {
+    let messages = 0
+    for (const { event: { type } } of this.eventSource.getSnapshot().entries) {
+      if (type === 'user/message' || type === 'assistant/message') messages++
+    }
+    if (messages >= TRIM_MESSAGES) this.keepLastPage((events, _older, firstSeq) => { events.dropOlder(firstSeq) })
+  }
+
+  /** Publish only the last page of an open window with no paging in progress; `release` takes the entries before it. */
+  private keepLastPage(
+    release: (events: SessionEventStream, older: readonly SessionLiveEventEntry[], firstSeq: number) => void,
+  ): void {
     // A page that arrived but was not consumed joins the window first, so no remounted view finds it waiting.
     this.consumeOlder()
     const events = this.events
@@ -735,7 +753,7 @@ export class Session implements SessionFace {
     const first = entries[start]
     const older = entries.slice(0, start)
     if (first === undefined || older.length === 0 || !older.every(isDurableEntry)) return
-    events.bufferOlder(older, first.event.seq, this.hasMore)
+    release(events, older, first.event.seq)
     this.baseSeq = SessionLogOffset(first.event.seq)
     this.hasMore = true
     this.historyWasPartial = true

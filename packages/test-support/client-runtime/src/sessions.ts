@@ -202,6 +202,9 @@ export class FixtureSession implements SessionFace {
     throw new Error(`test session "${this.sessionId}": loadThrough is not stubbed — supply it on the fixture's session face`)
   }
 
+  /** Do nothing: a fixture window holds what its test put there. */
+  trimOlder(): void {}
+
   /**
    * Fail-loud stub; supply `rename` on the fixture's session face to exercise it.
    * @returns never — always throws.

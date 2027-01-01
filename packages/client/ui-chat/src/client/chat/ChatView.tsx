@@ -52,7 +52,7 @@ function lastInputTurnOf(order: readonly string[], nodes: ChatSnapshot['nodes'])
 export function ChatView({
   useSession, useChat, useConversation, renderSlot,
   sessionId, openFile, openExternalLink, resolveFilePath, useContextMenu,
-  loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt,
+  loadOlder, consumeOlder, loadThrough, trimOlder, loadImage, inspectCall, inspectRequest, chatScroll, forkAt,
   usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag,
 }: ChatViewSlotProps) {
   const { getTriggerProps } = useContextMenu()
@@ -205,7 +205,7 @@ export function ChatView({
   const scroll = useChatScroll({
     isOpen: openState === 'open',
     order, firstSeq, lastKey, running, loadingOlder, historyLoadStatus, hasMore, chatScroll,
-    loadOlder, consumeOlder, loadThrough, deferCompletedTurns,
+    loadOlder, consumeOlder, loadThrough, trimOlder, deferCompletedTurns,
     lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === 'user',
     steeringId, submissionId, submissionSteers,
     loadedTurns: turnNavigationItems,

@@ -53,6 +53,7 @@ function sessionFakeFor() {
     loadOlder: vi.fn<ISession['loadOlder']>(() => Promise.resolve()),
     consumeOlder: vi.fn<ISession['consumeOlder']>(() => true),
     loadThrough: vi.fn<ISession['loadThrough']>(() => Promise.resolve()),
+    trimOlder: vi.fn<ISession['trimOlder']>(),
     readAttachment: vi.fn<ISession['readAttachment']>(() => Promise.resolve({
       ok: true,
       value: { attachment: ATTACHMENT, data: Uint8Array.of(1) },
@@ -281,6 +282,8 @@ describe('Chat inject API', () => {
 
     void injected.loadThrough(SessionSeq(42))
     expect(b.session.loadThrough).toHaveBeenCalledWith(42)
+    injected.trimOlder()
+    expect(b.session.trimOlder).toHaveBeenCalledOnce()
 
     const track = vi.fn()
     b.runtime.ctx.provide('productAnalytics', { track } as never)

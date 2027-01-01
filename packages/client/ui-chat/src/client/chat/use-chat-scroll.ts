@@ -11,6 +11,7 @@ import type { FlowMotionRows } from './flow-motion.ts'
 /** Committed content and Session operations used to reconcile scroll ownership. */
 export interface ChatScrollInput extends ChatNavigationInput {
   readonly chatScroll: ChatViewSlotProps['chatScroll']
+  readonly trimOlder: ChatViewSlotProps['trimOlder']
   readonly order: readonly string[]
   readonly lastKey: string | null
   readonly lastIsUser: boolean
@@ -51,7 +52,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   const {
     isOpen, order, firstSeq, lastKey, lastIsUser, steeringId, submissionId, submissionSteers, running,
     deferCompletedTurns, loadedTurns, chatScroll, hasMore, loadingOlder, historyLoadStatus,
-    loadOlder, consumeOlder, loadThrough, transcriptView,
+    loadOlder, consumeOlder, loadThrough, trimOlder, transcriptView,
   } = input
   const { viewport, listRef, columnRef } = useChatViewport()
   const [historyInputHeld, setHistoryInputHeld] = useState(false)
@@ -117,6 +118,10 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       navigation.cancel()
       if (current.deferCompletedTurns && reading.followInputFold(false)) return
       reading.followTail()
+      // A reader at the tail sees none of the Turns this removes. Between two Turns nothing streams.
+      const isBetweenTurns = previous?.running === true && !current.running
+        || previous?.loadedTurns.at(-1)?.turn !== current.loadedTurns.at(-1)?.turn
+      if (isBetweenTurns) current.trimOlder()
     } else navigation.reconcile()
   }, [reading, navigation])
 
@@ -165,7 +170,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     const previous = content.current.input
     content.current.input = {
       order, lastKey, lastIsUser, steeringId, submissionId, submissionSteers, running, loadedTurns,
-      chatScroll, deferCompletedTurns, transcriptView, ...navigationInput,
+      chatScroll, trimOlder, deferCompletedTurns, transcriptView, ...navigationInput,
     }
     if (!deferCompletedTurns) {
       cancelPendingFollow()
@@ -186,7 +191,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     if (content.current.opened) navigation.requestHistoryCheck()
   }, [
     viewport, reading, processContent, navigationInput, isOpen, order, lastKey, lastIsUser,
-    steeringId, submissionId, submissionSteers, running, loadedTurns, chatScroll, deferCompletedTurns, transcriptView,
+    steeringId, submissionId, submissionSteers, running, loadedTurns, chatScroll, trimOlder, deferCompletedTurns, transcriptView,
     cancelPendingFollow,
   ])
 

@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { FlowMotionRows } from '../src/client/chat/flow-motion.ts'
 import { useChatScroll, type ChatScrollInput } from '../src/client/chat/use-chat-scroll.ts'
 
@@ -51,7 +52,7 @@ function mountScroll(deferCompletedTurns = true, initial: Partial<ChatScrollInpu
     hasMore: false,
     loadingOlder: false, historyLoadStatus: 'idle', consumeOlder: vi.fn(() => false),
     loadOlder: vi.fn(),
-    loadThrough: vi.fn(async () => {}),
+    loadThrough: vi.fn(async () => {}), trimOlder: vi.fn(),
     chatScroll: { read: () => null, save: vi.fn() },
     ...initial,
   }
@@ -119,7 +120,7 @@ function mountRows(heights: readonly number[]) {
     isOpen: true, order: [], firstSeq: null, lastKey: null, lastIsUser: false,
     steeringId: null, submissionId: null, submissionSteers: false, running: false, deferCompletedTurns: false,
     transcriptView: 'standard', loadedTurns: [], hasMore: false, loadingOlder: false, historyLoadStatus: 'idle', consumeOlder: vi.fn(() => false),
-    loadOlder: vi.fn(), loadThrough: vi.fn(async () => {}), chatScroll: { read: () => null, save: vi.fn() },
+    loadOlder: vi.fn(), loadThrough: vi.fn(async () => {}), trimOlder: vi.fn(), chatScroll: { read: () => null, save: vi.fn() },
   }
   const view = render(<ScrollHarness input={input} onMotion={(motion) => { callbacks.motion = motion }}
   />)
@@ -290,7 +291,7 @@ function mountVisibleFold(test: typeof visibleFoldCases[number], reduced: boolea
     isOpen: false, order: [], firstSeq: null, lastKey: null, lastIsUser: false,
     steeringId: null, submissionId: null, submissionSteers: false, running: false, deferCompletedTurns: true,
     transcriptView: 'detailed', loadedTurns: [], hasMore: false, loadingOlder: false, historyLoadStatus: 'idle', consumeOlder: vi.fn(() => false),
-    loadOlder: vi.fn(), loadThrough: vi.fn(async () => {}), chatScroll: { read: () => null, save: vi.fn() },
+    loadOlder: vi.fn(), loadThrough: vi.fn(async () => {}), trimOlder: vi.fn(), chatScroll: { read: () => null, save: vi.fn() },
   }
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: reduced })))
   const view = render(<ScrollHarness input={input} onMotion={onMotion} />)
@@ -771,5 +772,38 @@ describe('Chat scroll collapse timing', () => {
     h.update({ submissionId: 'second' })
     expect(h.scroller.scrollTop).toBe(600)
     expect(h.scrollTo).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('trimming older Turns', () => {
+  const turns = (...numbers: number[]) => numbers.map(turn => ({ turn, anchorKey: `turn-${String(turn)}`, prompt: '', response: '' }))
+  const mountAtTail = (trimOlder: () => void) => {
+    const mounted = mountScroll(false, { trimOlder, running: true, order: ['a'], lastKey: 'a', firstSeq: SessionSeq(0), loadedTurns: turns(1) })
+    mounted.resize()
+    return mounted
+  }
+
+  it('happens when a Turn ends and when another one starts by itself, while the reader follows the tail', () => {
+    const trimOlder = vi.fn()
+    const { update } = mountAtTail(trimOlder)
+    update({ order: ['a', 'b'], lastKey: 'b' })
+    expect(trimOlder).not.toHaveBeenCalled()
+    update({ running: false })
+    expect(trimOlder).toHaveBeenCalledOnce()
+    update({ running: true })
+    expect(trimOlder).toHaveBeenCalledOnce()
+    update({ order: ['a', 'b', 'c'], lastKey: 'c', loadedTurns: turns(1, 2) })
+    expect(trimOlder).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not happen while the reader is away from the tail', () => {
+    const trimOlder = vi.fn()
+    const { scroller, update } = mountAtTail(trimOlder)
+    fireEvent.wheel(scroller, { deltaY: -300 })
+    scroller.scrollTop = 100
+    fireEvent.scroll(scroller)
+    act(() => { vi.advanceTimersByTime(1_000) })
+    update({ running: false, order: ['a', 'b'], lastKey: 'b' })
+    expect(trimOlder).not.toHaveBeenCalled()
   })
 })

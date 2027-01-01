@@ -211,6 +211,37 @@ describe('start of the offered history', () => {
   })
 })
 
+describe('trimming a long window', () => {
+  it('keeps the last page of a long window, and reads the rest from the Host again', async ({ mock, start }) => {
+    const all = turns(120)
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(all)))
+    mock.remote.session.events.mockImplementation(request =>
+      pageRule(history(all.filter(event => event.seq < (request.beforeSeq ?? Infinity))))(request))
+    await session.open()
+    session.trimOlder()
+    const tail = eventSeqs(session)
+    // 50 messages are 25 Turns of this script.
+    expect(tail).toEqual(all.slice(-25 * 6).map(event => event.seq))
+    expect(session.getSnapshot()).toMatchObject({ hasMore: true, historyWasPartial: true })
+    session.trimOlder()
+    expect(eventSeqs(session)).toEqual(tail)
+    await pushEvent(mock, ev.turnStart(SessionSeq(all.length), 120))
+    expect(eventSeqs(session)).toEqual([...tail, all.length])
+    await session.loadOlder()
+    expect(mock.log.requests(PAGE)).toHaveLength(1)
+    expect(eventSeqs(session)).toEqual([...all.map(event => event.seq), all.length])
+  })
+
+  it('leaves a window alone that is short or whose history is loading', async ({ mock, start }) => {
+    const session = await sessionBench(mock, start, SID)
+    mock.stream(FOLLOW, followScript(history(turns(99))))
+    await session.open()
+    session.trimOlder()
+    expect(eventSeqs(session)).toHaveLength(99 * 6)
+  })
+})
+
 describe('buffered older pages', () => {
   // 60 Turns hold 120 messages: the 50-message, two-Turn page rule cuts them into three pages.
   const all = turns(60)
